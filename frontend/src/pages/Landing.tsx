@@ -4,7 +4,7 @@ import {
   Play, ArrowRight, Check, Star, Menu, X,
   Film, Users, BarChart3, Globe, Wand2, Layers,
   MousePointerClick, Sparkles, Rocket, ChevronDown, Coins, Building2, Zap,
-  Shield, Calculator, ExternalLink, RefreshCw, Twitter, Youtube,
+  Calculator, ExternalLink, RefreshCw, Twitter, Youtube,
 } from "lucide-react";
 
 /* ────────────────────────────────────────────────────────────
@@ -165,7 +165,6 @@ const FAQS = [
   { q: "Do you offer an API?", a: "Scale plan includes full REST API access. Programmatically generate creatives, poll for status, and download outputs. Rate-limited to 20 concurrent jobs." },
   { q: "Why not just use Arcads or MakeUGC?", a: "Those platforms generate raw talking-head clips — no captions, no music, no B-roll. You still need CapCut. We deliver a finished ad: script, AI video with native lip-sync, captions, music, and 50 hook variants. One platform, zero post-production." },
   { q: "Is there a free trial?", a: "Every new account gets 50 free credits — enough for about 10 ad clips. No credit card needed to start." },
-  { q: "Can I get a refund?", a: "14-day money-back guarantee on all plans, no questions asked. If it doesn't work for you, we refund in full." },
 ];
 
 /* ── trusted-by logos (text placeholders) ───────────────────── */
@@ -775,7 +774,6 @@ export default function LandingPage() {
           {/* ── guarantee badges ── */}
           <motion.div {...fade(0.25)} className="mt-10 flex flex-wrap justify-center gap-4">
             {[
-              { icon: Shield, text: "14-day money-back guarantee" },
               { icon: RefreshCw, text: "Failed renders are free" },
               { icon: Coins, text: "Unused credits roll over" },
             ].map(({ icon: Icon, text }) => (
