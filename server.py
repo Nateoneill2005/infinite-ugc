@@ -25,7 +25,11 @@ import database as db
 import auth
 from auth import require_auth, set_current_user
 from cantina import clone_voice_from_cantina, fetch_cantina_image_only
-from chatgpt_image import login_interactive as chatgpt_login, is_logged_in as chatgpt_is_logged_in
+try:
+    from chatgpt_image import login_interactive as chatgpt_login, is_logged_in as chatgpt_is_logged_in
+except Exception:
+    def chatgpt_login(**kw): return False
+    def chatgpt_is_logged_in(): return False
 import templates_lib
 import auto_writer
 import prompt_templates
@@ -36,7 +40,11 @@ from flask import Response, stream_with_context
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from pipeline import build_episode
+try:
+    from pipeline import build_episode
+except Exception as _pipe_err:
+    import traceback; traceback.print_exc()
+    def build_episode(*a, **kw): raise RuntimeError(f"Pipeline unavailable: {_pipe_err}")
 
 ROOT = Path(__file__).parent
 UPLOAD_DIR = ROOT / "data" / "uploads"

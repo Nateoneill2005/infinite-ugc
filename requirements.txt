@@ -1,7 +1,6 @@
 flask>=3.0
 requests>=2.31
 python-dotenv>=1.0
-faster-whisper>=1.0
 replicate>=1.0
 openai>=1.30
 PyJWT>=2.8
