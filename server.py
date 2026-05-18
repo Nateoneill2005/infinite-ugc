@@ -66,6 +66,12 @@ limiter = Limiter(get_remote_address, app=app,
 
 db.init_db()
 
+try:
+    import storage as storage_mod
+    storage_mod.init_storage()
+except Exception as _storage_err:
+    print(f"[WARN] Storage init failed: {_storage_err}")
+
 # ── Seed admin user ──────────────────────────────────────────────
 _ADMIN_EMAIL = "adrians.copy@gmail.com"
 if not db.get_user_by_email(_ADMIN_EMAIL):

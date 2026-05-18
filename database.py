@@ -1,29 +1,154 @@
-"""SQLite layer for Drama Studio."""
+"""Database layer for Drama Studio — SQLite (local) or PostgreSQL (production).
+
+When DATABASE_URL env var is set, uses PostgreSQL (Supabase).
+Otherwise falls back to local SQLite file.
+"""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any  # kept for potential runtime use
+from typing import Any
 
 from auth import current_user_id
+
+DATABASE_URL = os.environ.get("DATABASE_URL")
+_USE_PG = bool(DATABASE_URL)
 
 DB_PATH = Path(__file__).parent / "data" / "studio.db"
 
 
-def conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(DB_PATH), timeout=30.0)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA foreign_keys = ON")
-    c.execute("PRAGMA journal_mode = WAL")
-    c.execute("PRAGMA busy_timeout = 5000")
-    c.execute("PRAGMA synchronous = NORMAL")
-    return c
+if _USE_PG:
+    import psycopg2
+    import psycopg2.extras
+
+    class _DictRow(dict):
+        """Dict that also supports integer indexing like sqlite3.Row."""
+
+        def __init__(self, d):
+            super().__init__(d)
+            self._values = list(d.values())
+
+        def __getitem__(self, key):
+            if isinstance(key, int):
+                return self._values[key]
+            return super().__getitem__(key)
+
+    class _PgConn:
+        """Wrapper that makes psycopg2 behave like sqlite3.Connection for our code.
+
+        Supports: execute(), fetchone(), fetchall(), lastrowid,
+        context manager (with conn() as c: ...), and dict-like rows.
+        """
+
+        def __init__(self):
+            self._conn = psycopg2.connect(DATABASE_URL)
+            self._conn.autocommit = False
+            self._cur = None
+            self._lastrowid = None
+
+        def execute(self, sql, params=None):
+            sql = _pg_adapt(sql)
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute(sql, params or ())
+            self._cur = cur
+            # Extract lastrowid from RETURNING clause
+            if "RETURNING" in sql.upper() and cur.description:
+                try:
+                    row = cur.fetchone()
+                    self._lastrowid = row.get("id") if row else None
+                except Exception:
+                    self._lastrowid = None
+            return self
+
+        def executescript(self, sql):
+            """Run multiple statements (for migrations)."""
+            cur = self._conn.cursor()
+            cur.execute(sql)
+            self._cur = cur
+            return self
+
+        def fetchone(self):
+            if self._cur:
+                row = self._cur.fetchone()
+                return _DictRow(row) if row else None
+            return None
+
+        def fetchall(self):
+            if self._cur:
+                return [_DictRow(r) for r in self._cur.fetchall()]
+            return []
+
+        @property
+        def lastrowid(self):
+            return self._lastrowid
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            if exc_type:
+                self._conn.rollback()
+            else:
+                self._conn.commit()
+            self._conn.close()
+            return False
+
+        def __getitem__(self, key):
+            return None
+
+    def _pg_adapt(sql: str) -> str:
+        """Adapt SQLite-style SQL to PostgreSQL."""
+        # Replace ? placeholders with %s
+        sql = sql.replace("?", "%s")
+        # AUTOINCREMENT -> SERIAL handled in migration, skip here
+        # ON CONFLICT for upserts
+        sql = sql.replace("ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+        # INSERT ... RETURNING id for lastrowid support
+        if sql.strip().upper().startswith("INSERT") and "RETURNING" not in sql.upper():
+            sql = sql.rstrip().rstrip(";") + " RETURNING id"
+        return sql
+
+    def conn():
+        return _PgConn()
+
+else:
+    def conn() -> sqlite3.Connection:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(str(DB_PATH), timeout=30.0)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA foreign_keys = ON")
+        c.execute("PRAGMA journal_mode = WAL")
+        c.execute("PRAGMA busy_timeout = 5000")
+        c.execute("PRAGMA synchronous = NORMAL")
+        return c
 
 
 def init_db() -> None:
+    if _USE_PG:
+        _init_pg()
+        return
+    _init_sqlite()
+
+
+def _init_pg() -> None:
+    """Run PostgreSQL migration from migrations/001_init.sql."""
+    migration_path = Path(__file__).parent / "migrations" / "001_init.sql"
+    sql = migration_path.read_text()
+    c = psycopg2.connect(DATABASE_URL)
+    try:
+        cur = c.cursor()
+        cur.execute(sql)
+        c.commit()
+    finally:
+        c.close()
+
+
+def _init_sqlite() -> None:
     with conn() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS characters (
