@@ -68,7 +68,7 @@ const STEPS = [
 /* ── comparison ─────────────────────────────────────────────── */
 
 const ROWS = [
-  ["Cost per video",     "$2 avg",            "$200 – $2,000"],
+  ["Cost per video",     "$3.75 avg",          "$200 \u2013 $2,000"],
   ["Turnaround",         "Under 10 min",      "3 – 7 business days"],
   ["Variants per brief", "50+",               "2 – 3 if you're lucky"],
   ["Languages",          "30+ (auto-dub)",    "1 per re-shoot"],
@@ -88,21 +88,21 @@ const PROOF = [
 
 const TIERS = [
   {
-    name: "Starter", price: 39, credits: 200, sub: "For solo creators testing the waters",
+    name: "Starter", price: 99, credits: 200, sub: "For solo operators and small tests",
     items: ["200 credits / mo (~40 ad clips)", "5 AI actors", "Auto-captions & music", "720p export", "Email support"],
-    extra: "$0.20 / credit overage",
+    extra: "$0.75 / credit top-up",
     pop: false,
   },
   {
-    name: "Growth", price: 129, credits: 750, sub: "For teams shipping creative weekly",
+    name: "Growth", price: 299, credits: 750, sub: "For performance teams shipping weekly",
     items: ["750 credits / mo (~150 clips)", "50 actors + custom clones", "Variant engine (50 hooks/brief)", "1080p export", "30+ language auto-dub", "Creative analytics dashboard", "Slack + priority support"],
-    extra: "$0.15 / credit overage",
+    extra: "$0.60 / credit top-up",
     pop: true,
   },
   {
-    name: "Scale", price: 449, credits: 3000, sub: "For brands that test at volume",
+    name: "Scale", price: 999, credits: 3000, sub: "For brands that test at volume",
     items: ["3,000 credits / mo (~600 clips)", "Unlimited actors & clones", "Batch gen (50+ concurrent)", "4K export + API access", "White-label embed", "Dedicated CSM", "Custom model fine-tuning"],
-    extra: "$0.12 / credit overage",
+    extra: "$0.45 / credit top-up",
     pop: false,
   },
 ];
@@ -123,12 +123,12 @@ const CREDIT_ROWS = [
 /* ── FAQ ────────────────────────────────────────────────────── */
 
 const FAQS = [
-  { q: "What's a credit?", a: "1 credit = roughly $0.10 of AI compute. A typical 8-second ad clip uses ~5 credits (1 image + 4 sec video). A full 40-second drama episode uses ~50 credits. Unused credits roll over for one billing cycle." },
+  { q: "What's a credit?", a: "Credits are how you pay for AI generations. A typical 8-second ad clip uses ~5 credits. A full 40-second video with lip-sync uses ~50 credits. Unused credits roll over for one billing cycle." },
   { q: "How is this different from MakeUGC or Arcads?", a: "Those platforms do talking-head UGC only. We run the full pipeline — script generation, AI video with native lip-sync, 50 hook variants per brief, auto-dubbing, and creative analytics. One platform replaces your copywriter, creator roster, and video editor." },
   { q: "Can I use my own product photos or brand kit?", a: "Yes. Upload product images, brand colors, fonts, and tone-of-voice docs. The AI references them for every generation so output looks on-brand without manual editing." },
-  { q: "What happens if I run out of credits?", a: "You can buy more at overage rates ($0.12 – $0.20 per credit depending on plan) or upgrade mid-cycle. We'll warn you at 80% usage." },
+  { q: "What happens if I run out of credits?", a: "Buy top-up packs at $0.45 – $0.75 per credit depending on your plan tier, or upgrade mid-cycle. We’ll warn you at 80% usage so you're never surprised." },
   { q: "Do you offer an API?", a: "Scale plan includes full REST API access. Programmatically generate creatives, poll for status, and download outputs. Rate-limited to 20 concurrent jobs." },
-  { q: "Is there a free trial?", a: "Every new account gets 50 free credits — enough for about 10 ad clips. No credit card required." },
+  { q: "Is there a free trial?", a: "Every new account gets 50 free credits — enough for about 10 ad clips. No credit card needed to start." },
 ];
 
 /* ── trusted-by logos (text placeholders) ───────────────────── */
@@ -247,7 +247,7 @@ export default function LandingPage() {
             Your UGC costs $200<br />
             <span className="text-zinc-500">a video.</span>{" "}
             <span style={{ background: "linear-gradient(135deg,#667eea,#a78bfa 50%,#764ba2)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
-              Ours costs $2.
+              Ours costs $3.75.
             </span>
           </h1>
 
@@ -277,7 +277,7 @@ export default function LandingPage() {
         {/* metrics — specific, not vague */}
         <motion.div {...fade(0.3)} className="relative z-10 mt-24 flex flex-wrap justify-center gap-x-14 gap-y-5">
           {([
-            ["$2", "avg. cost per video"],
+            ["$3.75", "avg. cost per ad clip"],
             ["8 min", "avg. generation time"],
             ["50+", "hook variants per brief"],
             ["30", "languages, auto-dubbed"],
@@ -443,7 +443,7 @@ export default function LandingPage() {
               Pay for what you generate.
             </h2>
             <p className="mx-auto mt-2 max-w-[420px] text-[14px] text-zinc-400">
-              Credits map directly to AI compute. 1 credit ≈ $0.10. A typical ad clip costs ~5 credits.
+              Credits cover all AI compute. A typical ad clip costs ~5 credits. Higher tiers get steeper volume discounts.
             </p>
           </motion.div>
 
@@ -543,7 +543,7 @@ export default function LandingPage() {
             Your competitors already<br />test 50 hooks a week.
           </h2>
           <p className="mx-auto mt-4 max-w-[400px] text-[15px] leading-[1.7] text-zinc-400">
-            They're not smarter. They just stopped paying $200 per video.
+            They're not smarter. They just stopped paying creators $200 a video.
           </p>
           <a
             href="/login"
