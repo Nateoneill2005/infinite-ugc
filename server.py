@@ -96,6 +96,7 @@ import jwt as _jwt  # for exception types
 _AUTH_SKIP = frozenset({
     "/api/auth/register", "/api/auth/login",
     "/api/auth/refresh", "/api/auth/logout",
+    "/api/health",
 })
 _INTERNAL_SECRET = secrets.token_hex(32)
 
