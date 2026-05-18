@@ -32,6 +32,7 @@ import AvatarMarketplacePage from "./pages/AvatarMarketplace";
 import ContentLibraryPage from "./pages/ContentLibrary";
 import AnalyticsPage from "./pages/Analytics";
 import LoginPage from "./pages/Login";
+import LandingPage from "./pages/Landing";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
@@ -56,7 +57,10 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!user) return <LoginPage />;
+  if (!user) {
+    const isLoginRoute = window.location.pathname === "/login";
+    return isLoginRoute ? <LoginPage /> : <LandingPage />;
+  }
 
   return <>{children}</>;
 }
