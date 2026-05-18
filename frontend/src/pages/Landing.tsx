@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import {
   Play, ArrowRight, Check, Star, Menu, X,
   Film, Users, BarChart3, Globe, Wand2, Layers,
-  MousePointerClick, Sparkles, Rocket,
+  MousePointerClick, Sparkles, Rocket, ChevronDown, Coins,
 } from "lucide-react";
 
 /* ────────────────────────────────────────────────────────────
@@ -88,20 +88,47 @@ const PROOF = [
 
 const TIERS = [
   {
-    name: "Starter", price: 49, sub: "For solo operators",
-    items: ["20 videos / month", "5 AI actors", "Auto-captions", "720p export", "Email support"],
+    name: "Starter", price: 39, credits: 200, sub: "For solo creators testing the waters",
+    items: ["200 credits / mo (~40 ad clips)", "5 AI actors", "Auto-captions & music", "720p export", "Email support"],
+    extra: "$0.20 / credit overage",
     pop: false,
   },
   {
-    name: "Growth", price: 149, sub: "For performance teams",
-    items: ["100 videos / month", "50 actors + custom clones", "Variant engine (50 hooks)", "1080p export", "30+ language dub", "Creative analytics dashboard", "Slack + priority support"],
+    name: "Growth", price: 129, credits: 750, sub: "For teams shipping creative weekly",
+    items: ["750 credits / mo (~150 clips)", "50 actors + custom clones", "Variant engine (50 hooks/brief)", "1080p export", "30+ language auto-dub", "Creative analytics dashboard", "Slack + priority support"],
+    extra: "$0.15 / credit overage",
     pop: true,
   },
   {
-    name: "Scale", price: 499, sub: "For brands running volume",
-    items: ["Unlimited videos", "Unlimited actors & clones", "Batch gen (50+ at once)", "4K export + API access", "White-label embed", "Dedicated CSM", "Custom model fine-tuning"],
+    name: "Scale", price: 449, credits: 3000, sub: "For brands that test at volume",
+    items: ["3,000 credits / mo (~600 clips)", "Unlimited actors & clones", "Batch gen (50+ concurrent)", "4K export + API access", "White-label embed", "Dedicated CSM", "Custom model fine-tuning"],
+    extra: "$0.12 / credit overage",
     pop: false,
   },
+];
+
+/* ── credit cost table ─────────────────────────────────────── */
+
+const CREDIT_ROWS = [
+  ["Start-frame image", "Flux Kontext / GPT Image 2", "1 credit"],
+  ["AI video (per second)", "Kling 3.0 — lip-sync + audio", "1 credit / sec"],
+  ["AI video (per second)", "Seedance 2.0 — fast + cheap", "0.5 credits / sec"],
+  ["Voice-over (per 1k chars)", "ElevenLabs multilingual", "2 credits"],
+  ["Voice-over (per 1k chars)", "Fish Audio S2 — budget", "0.5 credits"],
+  ["Script generation", "GPT-4o storyboard", "1 credit"],
+  ["Avatar generation", "Custom AI actor clone", "1 credit"],
+  ["Lip-sync pass", "Kling post-process", "1 credit / scene"],
+];
+
+/* ── FAQ ────────────────────────────────────────────────────── */
+
+const FAQS = [
+  { q: "What's a credit?", a: "1 credit = roughly $0.10 of AI compute. A typical 8-second ad clip uses ~5 credits (1 image + 4 sec video). A full 40-second drama episode uses ~50 credits. Unused credits roll over for one billing cycle." },
+  { q: "How is this different from MakeUGC or Arcads?", a: "Those platforms do talking-head UGC only. We run the full pipeline — script generation, AI video with native lip-sync, 50 hook variants per brief, auto-dubbing, and creative analytics. One platform replaces your copywriter, creator roster, and video editor." },
+  { q: "Can I use my own product photos or brand kit?", a: "Yes. Upload product images, brand colors, fonts, and tone-of-voice docs. The AI references them for every generation so output looks on-brand without manual editing." },
+  { q: "What happens if I run out of credits?", a: "You can buy more at overage rates ($0.12 – $0.20 per credit depending on plan) or upgrade mid-cycle. We'll warn you at 80% usage." },
+  { q: "Do you offer an API?", a: "Scale plan includes full REST API access. Programmatically generate creatives, poll for status, and download outputs. Rate-limited to 20 concurrent jobs." },
+  { q: "Is there a free trial?", a: "Every new account gets 50 free credits — enough for about 10 ad clips. No credit card required." },
 ];
 
 /* ── trusted-by logos (text placeholders) ───────────────────── */
@@ -121,6 +148,29 @@ const fade = (d = 0) => ({
 
 function Divider() {
   return <div className="mx-auto h-px max-w-[1200px] bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />;
+}
+
+/* ── FAQ accordion item ──────────────────────────────────────── */
+
+function FaqItem({ q, a, delay = 0 }: { q: string; a: string; delay?: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <motion.div {...fade(delay)}>
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center justify-between rounded-xl border border-white/[0.05] px-5 py-4 text-left transition-colors hover:border-white/[0.1]"
+        style={{ background: "rgba(255,255,255,.012)" }}
+      >
+        <span className="text-[14px] font-medium">{q}</span>
+        <ChevronDown className={`h-4 w-4 flex-shrink-0 text-zinc-500 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className="px-5 pb-4 pt-2 text-[13px] leading-[1.7] text-zinc-400">
+          {a}
+        </div>
+      )}
+    </motion.div>
+  );
 }
 
 /* ════════════════════════════════════════════════════════════
@@ -213,7 +263,7 @@ export default function LandingPage() {
               className="group flex items-center gap-2 rounded-[10px] px-7 py-3.5 text-[14px] font-semibold text-white transition-all duration-300 hover:scale-[1.03]"
               style={{ background: "linear-gradient(135deg,#667eea,#764ba2)", boxShadow: "0 0 32px -6px rgba(102,126,234,.45)" }}
             >
-              Start free — 5 videos included
+              Start free — 50 credits included
               <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
             </a>
             <a href="#how-it-works" className="flex items-center gap-2.5 rounded-[10px] border border-white/[0.08] bg-white/[0.02] px-6 py-3.5 text-[14px] text-zinc-400 transition-colors hover:border-white/[0.14] hover:text-white">
@@ -221,7 +271,7 @@ export default function LandingPage() {
               See it work
             </a>
           </div>
-          <p className="mt-4 text-[11px] tracking-wide text-zinc-600">No credit card required</p>
+          <p className="mt-4 text-[11px] tracking-wide text-zinc-600">No credit card required · ~10 ad clips free</p>
         </motion.div>
 
         {/* metrics — specific, not vague */}
@@ -390,9 +440,11 @@ export default function LandingPage() {
           <motion.div {...fade()} className="mb-14 text-center">
             <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#667eea]">Pricing</p>
             <h2 className="mt-3 text-[clamp(1.8rem,4vw,2.6rem)] font-bold tracking-[-0.03em]" style={{ fontFamily: FD }}>
-              Pay for videos. Not overhead.
+              Pay for what you generate.
             </h2>
-            <p className="mx-auto mt-2 max-w-[380px] text-[14px] text-zinc-400">Start free. Scale when the numbers make sense. Cancel anytime.</p>
+            <p className="mx-auto mt-2 max-w-[420px] text-[14px] text-zinc-400">
+              Credits map directly to AI compute. 1 credit ≈ $0.10. A typical ad clip costs ~5 credits.
+            </p>
           </motion.div>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -414,12 +466,16 @@ export default function LandingPage() {
                   <span className="text-[38px] font-bold tracking-tight" style={{ fontFamily: FD }}>${t.price}</span>
                   <span className="text-[13px] text-zinc-500">/mo</span>
                 </div>
+                <div className="mt-1.5 flex items-center gap-1.5 text-[12px] text-zinc-400">
+                  <Coins className="h-3.5 w-3.5 text-[#667eea]" />
+                  <span><strong className="text-white">{t.credits.toLocaleString()}</strong> credits included</span>
+                </div>
                 <a
                   href="/login"
                   className={`mt-5 block w-full rounded-[8px] py-2.5 text-center text-[13px] font-semibold transition-all hover:scale-[1.02] ${t.pop ? "text-white" : "border border-white/[0.08] bg-white/[0.03] text-white hover:bg-white/[0.06]"}`}
                   style={t.pop ? { background: "linear-gradient(135deg,#667eea,#764ba2)" } : undefined}
                 >
-                  {t.price >= 499 ? "Talk to sales" : "Start free trial"}
+                  {t.price >= 449 ? "Talk to sales" : "Start free trial"}
                 </a>
                 <ul className="mt-5 space-y-2.5">
                   {t.items.map((f) => (
@@ -429,7 +485,50 @@ export default function LandingPage() {
                     </li>
                   ))}
                 </ul>
+                <p className="mt-4 border-t border-white/[0.04] pt-3 text-[11px] text-zinc-600">
+                  Overage: {t.extra}
+                </p>
               </motion.div>
+            ))}
+          </div>
+
+          {/* ── credit cost breakdown ── */}
+          <motion.div {...fade(0.15)} className="mt-12">
+            <p className="mb-4 text-center text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">What costs credits</p>
+            <div className="overflow-hidden rounded-2xl border border-white/[0.05]" style={{ background: "rgba(255,255,255,.012)" }}>
+              <div className="grid grid-cols-[1fr,1fr,auto] border-b border-white/[0.05] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
+                <span>Operation</span>
+                <span>Model</span>
+                <span className="text-right">Cost</span>
+              </div>
+              {CREDIT_ROWS.map(([op, model, cost], i) => (
+                <div key={`${op}-${model}`} className={`grid grid-cols-[1fr,1fr,auto] items-center px-5 py-2.5 text-[12px] ${i < CREDIT_ROWS.length - 1 ? "border-b border-white/[0.03]" : ""}`}>
+                  <span className="text-zinc-400">{op}</span>
+                  <span className="text-zinc-500">{model}</span>
+                  <span className="text-right font-medium text-white">{cost}</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 text-center text-[11px] text-zinc-600">
+              Captions, music mixing, and exports are free — no credits consumed.
+            </p>
+          </motion.div>
+        </div>
+      </section>
+
+      {/* ──────── FAQ ──────── */}
+      <Divider />
+      <section className="py-28 sm:py-36">
+        <div className="mx-auto max-w-[700px] px-6">
+          <motion.div {...fade()} className="mb-12 text-center">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-400">FAQ</p>
+            <h2 className="mt-3 text-[clamp(1.8rem,4vw,2.4rem)] font-bold tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              Questions we get asked
+            </h2>
+          </motion.div>
+          <div className="space-y-2">
+            {FAQS.map((f, i) => (
+              <FaqItem key={i} q={f.q} a={f.a} delay={i * 0.05} />
             ))}
           </div>
         </div>
@@ -451,7 +550,7 @@ export default function LandingPage() {
             className="group mt-8 inline-flex items-center gap-2 rounded-[10px] px-7 py-3.5 text-[14px] font-semibold text-white transition-all hover:scale-[1.03]"
             style={{ background: "linear-gradient(135deg,#667eea,#764ba2)", boxShadow: "0 0 40px -8px rgba(102,126,234,.4)" }}
           >
-            Start free — 5 videos included
+            Start free — 50 credits on us
             <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </a>
           <p className="mt-3 text-[11px] text-zinc-600">No credit card · Cancel anytime</p>
