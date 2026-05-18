@@ -1,466 +1,272 @@
-import { useState, useEffect, useRef } from "react";
-import { motion, useInView, useScroll, useTransform } from "motion/react";
+import { useState } from "react";
+import { motion } from "motion/react";
 import {
-  Play, Sparkles, Zap, Film, Users, BarChart3, Globe, ArrowRight,
-  Check, Star, TrendingUp, Clock, DollarSign, Layers, Wand2, Video,
-  ChevronRight, MousePointerClick, Target, Rocket, Shield, X
+  Play, Sparkles, Film, Users, BarChart3, Globe, ArrowRight,
+  Check, Star, DollarSign, Wand2, Layers,
+  MousePointerClick, Rocket, X, Menu,
 } from "lucide-react";
 
-/* ── constants ──────────────────────────────────────────────── */
+/* ── tokens ─────────────────────────────────────────────────── */
 
 const BRAND = "BlazeProps";
+const FD = "'Bricolage Grotesque', serif";
+const FB = "'DM Sans', sans-serif";
 
-const STATS = [
-  { value: "50x", label: "Faster than real creators" },
-  { value: "$2", label: "Average cost per video" },
-  { value: "10M+", label: "Views generated" },
-  { value: "90%", label: "Lower production cost" },
-];
+const GRAIN = `url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E")`;
 
-const FEATURES = [
-  {
-    icon: Wand2,
-    title: "AI Script Generator",
-    desc: "One-line concept → full storyboard with dialogue, scenes, and camera directions. Powered by GPT-4o.",
-    gradient: "from-violet-500 to-purple-600",
-  },
-  {
-    icon: Film,
-    title: "AI Video Pipeline",
-    desc: "Image-to-video with Kling 3.0 native audio. Characters talk, lip-sync, and emote — no TTS needed.",
-    gradient: "from-blue-500 to-cyan-500",
-  },
-  {
-    icon: Users,
-    title: "1000+ AI Actors",
-    desc: "Realistic avatars that hold your product, wear your clothes, and demo your app. Create your own clone.",
-    gradient: "from-emerald-500 to-teal-500",
-  },
-  {
-    icon: Layers,
-    title: "50 Hook Variants",
-    desc: "Generate 50+ creative variants per product in minutes. Let the algorithm find the winner.",
-    gradient: "from-amber-500 to-orange-500",
-  },
-  {
-    icon: Globe,
-    title: "30+ Languages",
-    desc: "Auto-dub and translate to any language with AI voice cloning. Reach the world from one script.",
-    gradient: "from-rose-500 to-pink-500",
-  },
-  {
-    icon: BarChart3,
-    title: "Performance Analytics",
-    desc: "Track CTR, ROAS, and CPA per creative. Know exactly which hooks convert and kill what doesn't.",
-    gradient: "from-indigo-500 to-violet-500",
-  },
+/* ── data ───────────────────────────────────────────────────── */
+
+const BENTO = [
+  { icon: Wand2, label: "Script AI", title: "One concept in.\nFull storyboard out.", desc: "Dialogue, camera directions, scene descriptions — generated in seconds.", span: "md:col-span-2", accent: "#667eea" },
+  { icon: Film, label: "Video Pipeline", title: "Characters that actually talk.", desc: "Kling 3.0 native audio: lip-sync, emotions, SFX — zero TTS.", span: "", accent: "#10b981" },
+  { icon: Users, label: "AI Actors", title: "1,000+ faces.\nYour product in their hands.", desc: "Generate custom clones. They hold, wear, and demo your product.", span: "", accent: "#f59e0b" },
+  { icon: Layers, label: "Hook Factory", title: "50 variants per product.", desc: "Test at scale. Let the algorithm pick the winner.", span: "", accent: "#ef4444" },
+  { icon: Globe, label: "Localization", title: "30+ languages.\nOne script.", desc: "AI voice cloning preserves tone across every market.", span: "", accent: "#8b5cf6" },
+  { icon: BarChart3, label: "Analytics", title: "See what converts.\nKill what doesn't.", desc: "CTR, ROAS, CPA per creative — in real time.", span: "md:col-span-2", accent: "#06b6d4" },
 ];
 
 const STEPS = [
-  {
-    num: "01",
-    title: "Paste your product URL",
-    desc: "We analyze your product page, extract key selling points, and generate positioning angles automatically.",
-    icon: MousePointerClick,
-  },
-  {
-    num: "02",
-    title: "AI generates your creatives",
-    desc: "Scripts, images, videos, captions, and music — all generated in parallel. 50 variants in under 10 minutes.",
-    icon: Sparkles,
-  },
-  {
-    num: "03",
-    title: "Launch & optimize",
-    desc: "Push directly to Meta, TikTok, and YouTube. Track performance in real-time and double down on winners.",
-    icon: Rocket,
-  },
+  { num: "01", title: "Paste your product URL", desc: "We scrape it, extract selling points, and generate angles automatically.", icon: MousePointerClick },
+  { num: "02", title: "AI builds your creatives", desc: "Scripts, images, videos, captions, music — all generated in parallel. 50 variants in under 10 minutes.", icon: Sparkles },
+  { num: "03", title: "Launch & double down", desc: "Push to Meta, TikTok, YouTube. Track performance live and scale winners.", icon: Rocket },
 ];
 
-const COMPARISONS = [
-  { feature: "Cost per video", us: "$2", them: "$200-2,000" },
-  { feature: "Production time", us: "2 minutes", them: "3-5 days" },
-  { feature: "Hook variants", us: "50+ per product", them: "3-5 max" },
-  { feature: "Languages", us: "30+ auto-dub", them: "1 (reshoot each)" },
-  { feature: "Product demos", us: "AI holds your product", them: "Ship product to creator" },
-  { feature: "Consistency", us: "Pixel-perfect every time", them: "Varies by creator" },
+const COMPARE = [
+  { f: "Cost per video", us: "$2", them: "$200 – 2,000" },
+  { f: "Turnaround", us: "2 min", them: "3 – 5 days" },
+  { f: "Hook variants", us: "50+ / product", them: "3 – 5 max" },
+  { f: "Languages", us: "30+ auto-dub", them: "1 (reshoot)" },
+  { f: "Product demos", us: "AI holds it", them: "Ship to creator" },
+  { f: "Consistency", us: "Pixel-perfect", them: "Varies" },
 ];
 
-const TESTIMONIALS = [
-  {
-    quote: "We replaced our entire UGC creator roster. 50 hook variants for the cost of one creator video.",
-    author: "Sarah K.",
-    role: "Head of Growth, DTC Brand",
-    metric: "3.2x ROAS improvement",
-  },
-  {
-    quote: "The AI drama episodes got us 2M views in the first week. Nothing else comes close for organic reach.",
-    author: "Marcus T.",
-    role: "Content Lead, Gaming Studio",
-    metric: "2M+ views in 7 days",
-  },
-  {
-    quote: "From product URL to 50 ad variants in 10 minutes. Our creative testing velocity went through the roof.",
-    author: "Lisa W.",
-    role: "Performance Marketer",
-    metric: "45% CPA reduction",
-  },
+const QUOTES = [
+  { q: "We replaced our entire creator roster. 50 hook variants for the cost of one creator video.", who: "Sarah K.", role: "Head of Growth, DTC Brand", metric: "3.2× ROAS" },
+  { q: "The AI drama episodes got us 2M views in the first week. Nothing else comes close for organic reach.", who: "Marcus T.", role: "Content Lead, Gaming Studio", metric: "2M views / 7d" },
+  { q: "From URL to 50 ad variants in 10 minutes. Creative testing velocity went through the roof.", who: "Lisa W.", role: "Performance Marketer", metric: "−45% CPA" },
 ];
 
-const PRICING = [
-  {
-    name: "Starter",
-    price: 49,
-    period: "/mo",
-    desc: "For creators getting started",
-    features: [
-      "20 AI videos/month",
-      "5 AI actors",
-      "Auto-captions",
-      "720p export",
-      "Email support",
-    ],
-    cta: "Start Free Trial",
-    popular: false,
-  },
-  {
-    name: "Growth",
-    price: 149,
-    period: "/mo",
-    desc: "For teams testing many creatives",
-    features: [
-      "100 AI videos/month",
-      "50 AI actors + custom clones",
-      "Hook variant generator",
-      "1080p export",
-      "30+ language dubbing",
-      "Performance analytics",
-      "Priority support",
-    ],
-    cta: "Start Free Trial",
-    popular: true,
-  },
-  {
-    name: "Scale",
-    price: 499,
-    period: "/mo",
-    desc: "For brands that need volume",
-    features: [
-      "Unlimited AI videos",
-      "All AI actors + unlimited clones",
-      "Batch generation (50+ at once)",
-      "4K export",
-      "API access",
-      "White-label option",
-      "Dedicated account manager",
-      "Custom model training",
-    ],
-    cta: "Book a Demo",
-    popular: false,
-  },
+const PLANS = [
+  { name: "Starter", price: 49, desc: "For solo creators", features: ["20 AI videos / mo", "5 AI actors", "Auto-captions", "720p export", "Email support"], pop: false },
+  { name: "Growth", price: 149, desc: "For performance teams", features: ["100 AI videos / mo", "50 actors + custom clones", "Hook variant generator", "1080p export", "30+ language dubbing", "Performance analytics", "Priority support"], pop: true },
+  { name: "Scale", price: 499, desc: "For brands at volume", features: ["Unlimited videos", "All actors + unlimited clones", "Batch gen (50+ at once)", "4K export", "API access", "White-label option", "Dedicated CSM", "Custom model training"], pop: false },
 ];
 
-const LOGOS = [
-  "TikTok Shop", "Meta Ads", "YouTube", "Instagram",
-  "Shopify", "Amazon", "Google Ads", "Snapchat",
-];
+/* ── stagger helper ─────────────────────────────────────────── */
 
-/* ── sub-components ─────────────────────────────────────────── */
+const fade = (delay = 0) => ({
+  initial: { opacity: 0, y: 24 } as const,
+  whileInView: { opacity: 1, y: 0 } as const,
+  viewport: { once: true, margin: "-80px" } as const,
+  transition: { duration: 0.6, ease: [0.22, 1, 0.36, 1], delay } as const,
+});
 
-function AnimatedCounter({ value, suffix = "" }: { value: string; suffix?: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const inView = useInView(ref, { once: true });
-  return (
-    <span ref={ref} className="tabular-nums">
-      {inView ? value : "0"}{suffix}
-    </span>
-  );
-}
-
-function SectionBadge({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-sm text-zinc-400 backdrop-blur-sm">
-      {children}
-    </div>
-  );
-}
-
-function GradientButton({
-  children,
-  size = "lg",
-  onClick,
-  className = "",
-}: {
-  children: React.ReactNode;
-  size?: "sm" | "lg";
-  onClick?: () => void;
-  className?: string;
-}) {
-  const sizeClasses = size === "lg"
-    ? "px-8 py-4 text-lg"
-    : "px-6 py-3 text-sm";
-  return (
-    <button
-      onClick={onClick}
-      className={`group relative inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#667eea] to-[#764ba2] font-semibold text-white shadow-lg shadow-violet-500/25 transition-all duration-300 hover:scale-105 hover:shadow-xl hover:shadow-violet-500/30 ${sizeClasses} ${className}`}
-    >
-      {children}
-      <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-    </button>
-  );
-}
-
-/* ── main landing page ──────────────────────────────────────── */
+/* ── component ──────────────────────────────────────────────── */
 
 export default function LandingPage() {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const heroRef = useRef<HTMLDivElement>(null);
-  const { scrollYProgress } = useScroll();
-  const heroOpacity = useTransform(scrollYProgress, [0, 0.15], [1, 0]);
-  const heroScale = useTransform(scrollYProgress, [0, 0.15], [1, 0.95]);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white antialiased selection:bg-violet-500/30">
-      {/* ── NAV ── */}
-      <nav className="fixed top-0 z-50 w-full border-b border-white/5 bg-zinc-950/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#667eea] to-[#764ba2] flex items-center justify-center">
-              <Play className="h-4 w-4 text-white fill-white" />
-            </div>
-            <span className="text-lg font-bold tracking-tight">{BRAND}</span>
-          </div>
+    <div
+      className="relative min-h-screen text-white antialiased selection:bg-violet-500/30"
+      style={{ fontFamily: FB, background: "#06060a" }}
+    >
+      {/* grain */}
+      <div
+        className="pointer-events-none fixed inset-0 z-[60] opacity-[0.035] mix-blend-overlay"
+        style={{ backgroundImage: GRAIN, backgroundRepeat: "repeat" }}
+      />
 
-          <div className="hidden md:flex items-center gap-8 text-sm text-zinc-400">
-            <a href="#features" className="transition-colors hover:text-white">Features</a>
-            <a href="#how-it-works" className="transition-colors hover:text-white">How it works</a>
-            <a href="#pricing" className="transition-colors hover:text-white">Pricing</a>
-            <a href="#compare" className="transition-colors hover:text-white">Compare</a>
+      {/* ─── NAV ─── */}
+      <nav className="fixed top-0 z-50 w-full" style={{ backdropFilter: "blur(16px) saturate(1.6)", background: "rgba(6,6,10,0.7)" }}>
+        <div className="mx-auto flex h-[72px] max-w-[1240px] items-center justify-between px-6">
+          <a href="/" className="flex items-center gap-2.5">
+            <div className="relative flex h-9 w-9 items-center justify-center rounded-[10px] bg-gradient-to-br from-[#667eea] to-[#764ba2]">
+              <Play className="h-4 w-4 fill-white text-white" />
+            </div>
+            <span className="text-[17px] font-semibold tracking-[-0.02em]" style={{ fontFamily: FD }}>{BRAND}</span>
+          </a>
+
+          <div className="hidden items-center gap-10 text-[13px] font-medium tracking-wide text-zinc-400 md:flex">
+            {["Features", "How it works", "Pricing"].map((t) => (
+              <a key={t} href={`#${t.toLowerCase().replace(/ /g, "-")}`} className="transition-colors hover:text-white">{t}</a>
+            ))}
           </div>
 
           <div className="flex items-center gap-3">
-            <a href="/login" className="hidden sm:block text-sm text-zinc-400 transition-colors hover:text-white">
-              Log in
-            </a>
+            <a href="/login" className="hidden text-[13px] font-medium text-zinc-400 transition-colors hover:text-white sm:block">Log in</a>
             <a
               href="/login"
-              className="rounded-lg bg-white/10 px-4 py-2 text-sm font-medium transition-all hover:bg-white/20"
+              className="rounded-[10px] bg-white px-5 py-2.5 text-[13px] font-semibold text-zinc-950 transition-transform hover:scale-[1.03] active:scale-[0.98]"
             >
-              Get Started Free
+              Get started
             </a>
-            <button
-              className="md:hidden p-2"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}
+            <button className="p-2 md:hidden" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle menu">
+              {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </div>
-
-        {mobileMenuOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="border-t border-white/5 bg-zinc-950 px-6 py-4 md:hidden"
-          >
-            <div className="flex flex-col gap-4 text-sm text-zinc-400">
-              <a href="#features" onClick={() => setMobileMenuOpen(false)}>Features</a>
-              <a href="#how-it-works" onClick={() => setMobileMenuOpen(false)}>How it works</a>
-              <a href="#pricing" onClick={() => setMobileMenuOpen(false)}>Pricing</a>
-              <a href="#compare" onClick={() => setMobileMenuOpen(false)}>Compare</a>
-            </div>
-          </motion.div>
+        {menuOpen && (
+          <div className="border-t border-white/5 px-6 py-5 md:hidden" style={{ background: "rgba(6,6,10,0.95)" }}>
+            {["Features", "How it works", "Pricing"].map((t) => (
+              <a key={t} href={`#${t.toLowerCase().replace(/ /g, "-")}`} onClick={() => setMenuOpen(false)}
+                className="block py-3 text-sm text-zinc-400 transition-colors hover:text-white">{t}</a>
+            ))}
+          </div>
         )}
       </nav>
 
-      {/* ── HERO ── */}
-      <motion.section
-        ref={heroRef}
-        style={{ opacity: heroOpacity, scale: heroScale }}
-        className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden px-6 pt-16"
-      >
-        {/* bg effects */}
-        <div className="pointer-events-none absolute inset-0">
-          <div className="absolute left-1/2 top-0 -translate-x-1/2 h-[600px] w-[900px] rounded-full bg-gradient-to-b from-violet-600/20 via-purple-600/10 to-transparent blur-3xl" />
-          <div className="absolute right-0 top-1/3 h-[400px] w-[400px] rounded-full bg-blue-600/10 blur-3xl" />
-          <div className="absolute left-0 bottom-1/4 h-[300px] w-[300px] rounded-full bg-emerald-600/10 blur-3xl" />
-          {/* grid */}
-          <div
-            className="absolute inset-0 opacity-[0.03]"
-            style={{
-              backgroundImage: `linear-gradient(rgba(255,255,255,0.1) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.1) 1px, transparent 1px)`,
-              backgroundSize: "60px 60px",
-            }}
-          />
+      {/* ─── HERO ─── */}
+      <section className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden px-6 pt-[72px]">
+        {/* ambient blobs */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute left-1/2 top-[-10%] h-[700px] w-[1100px] -translate-x-1/2 rounded-full opacity-30"
+            style={{ background: "radial-gradient(ellipse, #667eea 0%, transparent 70%)", filter: "blur(100px)" }} />
+          <div className="absolute right-[-5%] top-[30%] h-[400px] w-[500px] rounded-full opacity-20"
+            style={{ background: "radial-gradient(circle, #10b981 0%, transparent 70%)", filter: "blur(90px)" }} />
         </div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 30 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-          className="relative z-10 flex max-w-4xl flex-col items-center text-center"
-        >
-          <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-violet-500/20 bg-violet-500/10 px-4 py-1.5 text-sm text-violet-300">
-            <Sparkles className="h-3.5 w-3.5" />
-            AI-powered content factory
+        {/* grid lines */}
+        <div className="pointer-events-none absolute inset-0 opacity-[0.04]"
+          style={{
+            backgroundImage: "linear-gradient(rgba(255,255,255,.15) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.15) 1px, transparent 1px)",
+            backgroundSize: "80px 80px",
+          }}
+        />
+
+        <motion.div {...fade()} className="relative z-10 flex max-w-[820px] flex-col items-center text-center">
+          {/* pill */}
+          <div className="mb-8 flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.04] px-4 py-2 text-[12px] font-medium uppercase tracking-[0.15em] text-zinc-500">
+            <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" /><span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" /></span>
+            Now in public beta
           </div>
 
-          <h1 className="text-5xl font-bold leading-[1.1] tracking-tight sm:text-6xl lg:text-7xl">
-            <span className="bg-gradient-to-r from-white via-white to-zinc-400 bg-clip-text text-transparent">
-              Create viral content
-            </span>
+          <h1
+            className="text-[clamp(2.8rem,7vw,5.5rem)] font-extrabold leading-[1.05] tracking-[-0.035em]"
+            style={{ fontFamily: FD }}
+          >
+            <span className="text-white">Create viral ads</span>
             <br />
-            <span className="bg-gradient-to-r from-[#667eea] via-[#8b5cf6] to-[#764ba2] bg-clip-text text-transparent">
-              at the speed of AI
+            <span style={{ background: "linear-gradient(135deg, #667eea 0%, #a78bfa 50%, #764ba2 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+              before your coffee&nbsp;cools
             </span>
           </h1>
 
-          <p className="mt-6 max-w-2xl text-lg leading-relaxed text-zinc-400 sm:text-xl">
-            From product URL to 50 high-converting video ads in minutes.
-            AI actors, AI scripts, AI editing — no creators, no delays, no excuses.
+          <p className="mt-7 max-w-[540px] text-[17px] leading-[1.7] text-zinc-400">
+            Paste a product URL. Get 50 scroll-stopping video ads — scripts, actors, captions, music — in under 10 minutes. No creators. No delays.
           </p>
 
           <div className="mt-10 flex flex-col items-center gap-4 sm:flex-row">
-            <GradientButton onClick={() => window.location.href = "/login"}>
-              Start Creating Free
-            </GradientButton>
-            <button className="group flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-6 py-4 text-sm font-medium transition-all hover:border-white/20 hover:bg-white/10">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10">
-                <Play className="h-3.5 w-3.5 fill-white" />
-              </div>
-              Watch Demo
+            <a
+              href="/login"
+              className="group flex items-center gap-2.5 rounded-[12px] px-8 py-4 text-[15px] font-semibold text-white shadow-[0_0_40px_-8px_rgba(102,126,234,0.5)] transition-all duration-300 hover:scale-[1.04] hover:shadow-[0_0_60px_-8px_rgba(102,126,234,0.6)]"
+              style={{ background: "linear-gradient(135deg, #667eea, #764ba2)" }}
+            >
+              Start creating free
+              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+            </a>
+            <button className="flex items-center gap-3 rounded-[12px] border border-white/[0.08] bg-white/[0.03] px-7 py-4 text-[15px] font-medium text-zinc-300 transition-all hover:border-white/[0.15] hover:bg-white/[0.06]">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/[0.08]"><Play className="h-4 w-4 fill-white" /></span>
+              Watch demo
             </button>
           </div>
-
-          <p className="mt-4 text-xs text-zinc-500">No credit card required. 5 free videos on signup.</p>
+          <p className="mt-5 text-[12px] tracking-wide text-zinc-600">No credit card · 5 free videos on signup</p>
         </motion.div>
 
-        {/* ── STAT BAR ── */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.4, duration: 0.6 }}
-          className="relative z-10 mt-20 grid w-full max-w-4xl grid-cols-2 gap-4 sm:grid-cols-4"
-        >
-          {STATS.map((s) => (
-            <div
-              key={s.label}
-              className="flex flex-col items-center rounded-2xl border border-white/5 bg-white/[0.02] p-6 backdrop-blur-sm"
-            >
-              <span className="text-3xl font-bold bg-gradient-to-r from-[#667eea] to-[#764ba2] bg-clip-text text-transparent">
-                <AnimatedCounter value={s.value} />
-              </span>
-              <span className="mt-1 text-sm text-zinc-500">{s.label}</span>
+        {/* stat ticker */}
+        <motion.div {...fade(0.35)} className="relative z-10 mt-24 flex flex-wrap justify-center gap-x-16 gap-y-6">
+          {[
+            ["50×", "faster than creators"],
+            ["$2", "avg cost / video"],
+            ["10M+", "views generated"],
+            ["90%", "lower production cost"],
+          ].map(([val, lbl]) => (
+            <div key={lbl} className="flex items-baseline gap-3">
+              <span className="text-[28px] font-bold tracking-tight" style={{ fontFamily: FD, color: "#667eea" }}>{val}</span>
+              <span className="text-[13px] text-zinc-500">{lbl}</span>
             </div>
           ))}
         </motion.div>
 
-        {/* ── LOGO BAR ── */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.8 }}
-          className="relative z-10 mt-16 flex flex-col items-center gap-4"
-        >
-          <p className="text-xs font-medium uppercase tracking-widest text-zinc-600">
-            Works with your ad platforms
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-6">
-            {LOGOS.map((name) => (
-              <div
-                key={name}
-                className="rounded-lg border border-white/5 bg-white/[0.02] px-4 py-2 text-xs font-medium text-zinc-500"
-              >
-                {name}
-              </div>
+        {/* platform logos marquee */}
+        <motion.div {...fade(0.5)} className="relative z-10 mt-20 w-full max-w-[700px]">
+          <p className="mb-4 text-center text-[11px] font-medium uppercase tracking-[0.2em] text-zinc-600">Integrates with</p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {["TikTok Shop", "Meta Ads", "YouTube", "Instagram", "Shopify", "Amazon", "Google Ads"].map((n) => (
+              <span key={n} className="rounded-full border border-white/[0.06] bg-white/[0.02] px-4 py-1.5 text-[12px] font-medium text-zinc-500">{n}</span>
             ))}
           </div>
         </motion.div>
-      </motion.section>
+      </section>
 
-      {/* ── FEATURES ── */}
-      <section id="features" className="relative py-32">
-        <div className="mx-auto max-w-7xl px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: "-100px" }}
-            className="text-center"
-          >
-            <SectionBadge>
-              <Zap className="h-3.5 w-3.5 text-violet-400" />
-              Features
-            </SectionBadge>
-            <h2 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
-              Everything you need to{" "}
-              <span className="bg-gradient-to-r from-[#667eea] to-[#764ba2] bg-clip-text text-transparent">
-                dominate content
-              </span>
+      {/* ─── BENTO FEATURES ─── */}
+      <section id="features" className="relative py-32 sm:py-40">
+        <div className="mx-auto max-w-[1240px] px-6">
+          <motion.div {...fade()} className="mb-16 max-w-[520px]">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-[#667eea]">Capabilities</p>
+            <h2 className="mt-3 text-[clamp(2rem,4.5vw,3.2rem)] font-bold leading-[1.1] tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              The full creative<br />pipeline. Automated.
             </h2>
-            <p className="mx-auto mt-4 max-w-2xl text-lg text-zinc-400">
-              One platform replaces your UGC creators, video editors, copywriters, and translators.
-            </p>
           </motion.div>
 
-          <div className="mt-16 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((f, i) => (
+          <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
+            {BENTO.map((b, i) => (
               <motion.div
-                key={f.title}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.1 }}
-                className="group relative rounded-2xl border border-white/5 bg-white/[0.02] p-8 transition-all duration-300 hover:border-white/10 hover:bg-white/[0.04]"
+                key={b.label}
+                {...fade(i * 0.07)}
+                className={`group relative overflow-hidden rounded-[20px] border border-white/[0.06] p-8 transition-colors duration-500 hover:border-white/[0.12] ${b.span}`}
+                style={{ background: "rgba(255,255,255,0.015)" }}
               >
-                <div className={`mb-4 inline-flex rounded-xl bg-gradient-to-br ${f.gradient} p-3`}>
-                  <f.icon className="h-6 w-6 text-white" />
+                {/* accent glow */}
+                <div
+                  className="pointer-events-none absolute -right-20 -top-20 h-40 w-40 rounded-full opacity-0 blur-[80px] transition-opacity duration-700 group-hover:opacity-30"
+                  style={{ background: b.accent }}
+                />
+                <div className="relative z-10">
+                  <div
+                    className="mb-5 inline-flex h-10 w-10 items-center justify-center rounded-[10px]"
+                    style={{ background: `${b.accent}18`, border: `1px solid ${b.accent}25` }}
+                  >
+                    <b.icon className="h-[18px] w-[18px]" style={{ color: b.accent }} />
+                  </div>
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.15em] text-zinc-500">{b.label}</p>
+                  <h3 className="text-[20px] font-semibold leading-[1.3] tracking-[-0.01em] text-white whitespace-pre-line" style={{ fontFamily: FD }}>{b.title}</h3>
+                  <p className="mt-3 text-[14px] leading-[1.7] text-zinc-400">{b.desc}</p>
                 </div>
-                <h3 className="text-lg font-semibold">{f.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-zinc-400">{f.desc}</p>
               </motion.div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ── HOW IT WORKS ── */}
-      <section id="how-it-works" className="relative py-32">
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-violet-950/10 to-transparent" />
-        <div className="relative mx-auto max-w-5xl px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: "-100px" }}
-            className="text-center"
-          >
-            <SectionBadge>
-              <Target className="h-3.5 w-3.5 text-emerald-400" />
-              How it works
-            </SectionBadge>
-            <h2 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
-              Three steps to{" "}
-              <span className="bg-gradient-to-r from-emerald-400 to-teal-400 bg-clip-text text-transparent">
-                unlimited content
-              </span>
+      {/* ─── HOW IT WORKS ─── */}
+      <section id="how-it-works" className="relative py-32 sm:py-40">
+        {/* subtle divider gradient */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
+
+        <div className="mx-auto max-w-[1240px] px-6">
+          <motion.div {...fade()} className="mb-20 text-center">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-emerald-400">Workflow</p>
+            <h2 className="mt-3 text-[clamp(2rem,4.5vw,3.2rem)] font-bold leading-[1.1] tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              URL → 50 ads.<br />
+              <span className="text-zinc-500">Three steps. Ten minutes.</span>
             </h2>
           </motion.div>
 
-          <div className="mt-16 space-y-12">
+          <div className="grid gap-6 md:grid-cols-3">
             {STEPS.map((s, i) => (
-              <motion.div
-                key={s.num}
-                initial={{ opacity: 0, x: i % 2 === 0 ? -30 : 30 }}
-                whileInView={{ opacity: 1, x: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: 0.1 }}
-                className="flex items-start gap-8"
-              >
-                <div className="flex-shrink-0 flex h-16 w-16 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-2xl font-bold text-violet-400">
-                  {s.num}
-                </div>
-                <div>
-                  <h3 className="text-xl font-semibold">{s.title}</h3>
-                  <p className="mt-2 max-w-lg text-zinc-400">{s.desc}</p>
+              <motion.div key={s.num} {...fade(i * 0.12)} className="relative">
+                {/* connector line */}
+                {i < STEPS.length - 1 && (
+                  <div className="pointer-events-none absolute right-0 top-12 hidden h-px w-6 bg-gradient-to-r from-white/10 to-transparent md:block" style={{ right: "-12px" }} />
+                )}
+                <div className="rounded-[20px] border border-white/[0.06] p-8" style={{ background: "rgba(255,255,255,0.015)" }}>
+                  <span className="text-[48px] font-extrabold leading-none tracking-tighter text-white/[0.06]" style={{ fontFamily: FD }}>{s.num}</span>
+                  <div className="mt-2 mb-3 inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-white/[0.06]">
+                    <s.icon className="h-[18px] w-[18px] text-zinc-300" />
+                  </div>
+                  <h3 className="text-[18px] font-semibold tracking-[-0.01em]" style={{ fontFamily: FD }}>{s.title}</h3>
+                  <p className="mt-2 text-[14px] leading-[1.7] text-zinc-400">{s.desc}</p>
                 </div>
               </motion.div>
             ))}
@@ -468,173 +274,135 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── COMPARISON TABLE ── */}
-      <section id="compare" className="relative py-32">
-        <div className="mx-auto max-w-4xl px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: "-100px" }}
-            className="text-center"
-          >
-            <SectionBadge>
-              <TrendingUp className="h-3.5 w-3.5 text-amber-400" />
-              Why switch
-            </SectionBadge>
-            <h2 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
-              {BRAND} vs{" "}
-              <span className="text-zinc-500">traditional UGC</span>
+      {/* ─── COMPARISON ─── */}
+      <section className="relative py-32 sm:py-40">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
+        <div className="mx-auto max-w-[800px] px-6">
+          <motion.div {...fade()} className="mb-12 text-center">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-amber-400">Why switch</p>
+            <h2 className="mt-3 text-[clamp(2rem,4.5vw,3rem)] font-bold tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              {BRAND} <span className="text-zinc-600">vs real creators</span>
             </h2>
           </motion.div>
 
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            className="mt-12 overflow-hidden rounded-2xl border border-white/10"
-          >
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03]">
-                  <th className="px-6 py-4 text-left text-sm font-medium text-zinc-400">Feature</th>
-                  <th className="px-6 py-4 text-center text-sm font-semibold text-violet-400">{BRAND}</th>
-                  <th className="px-6 py-4 text-center text-sm font-medium text-zinc-500">Real Creators</th>
-                </tr>
-              </thead>
-              <tbody>
-                {COMPARISONS.map((c, i) => (
-                  <tr key={c.feature} className={`border-b border-white/5 ${i % 2 === 0 ? "bg-white/[0.01]" : ""}`}>
-                    <td className="px-6 py-4 text-sm text-zinc-300">{c.feature}</td>
-                    <td className="px-6 py-4 text-center text-sm font-semibold text-emerald-400">{c.us}</td>
-                    <td className="px-6 py-4 text-center text-sm text-zinc-500">{c.them}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <motion.div {...fade(0.1)} className="overflow-hidden rounded-[20px] border border-white/[0.06]" style={{ background: "rgba(255,255,255,0.015)" }}>
+            {/* header */}
+            <div className="grid grid-cols-3 border-b border-white/[0.06] px-6 py-4 text-[12px] font-semibold uppercase tracking-[0.12em] text-zinc-500">
+              <span />
+              <span className="text-center text-[#667eea]">{BRAND}</span>
+              <span className="text-center text-zinc-600">Creators</span>
+            </div>
+            {COMPARE.map((c, i) => (
+              <div key={c.f} className={`grid grid-cols-3 items-center px-6 py-4 text-[14px] ${i < COMPARE.length - 1 ? "border-b border-white/[0.04]" : ""}`}>
+                <span className="text-zinc-400">{c.f}</span>
+                <span className="text-center font-semibold text-emerald-400">{c.us}</span>
+                <span className="text-center text-zinc-600">{c.them}</span>
+              </div>
+            ))}
           </motion.div>
         </div>
       </section>
 
-      {/* ── TESTIMONIALS ── */}
-      <section className="relative py-32">
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-violet-950/10 to-transparent" />
-        <div className="relative mx-auto max-w-7xl px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: "-100px" }}
-            className="text-center"
-          >
-            <SectionBadge>
-              <Star className="h-3.5 w-3.5 text-amber-400" />
-              Testimonials
-            </SectionBadge>
-            <h2 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
-              Loved by{" "}
-              <span className="bg-gradient-to-r from-amber-400 to-orange-400 bg-clip-text text-transparent">
-                performance marketers
-              </span>
+      {/* ─── TESTIMONIALS ─── */}
+      <section className="relative py-32 sm:py-40">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
+        <div className="mx-auto max-w-[1240px] px-6">
+          <motion.div {...fade()} className="mb-16 text-center">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-amber-400">Wall of love</p>
+            <h2 className="mt-3 text-[clamp(2rem,4.5vw,3rem)] font-bold tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              What our users say
             </h2>
           </motion.div>
 
-          <div className="mt-12 grid gap-6 sm:grid-cols-3">
-            {TESTIMONIALS.map((t, i) => (
+          <div className="grid gap-5 sm:grid-cols-3">
+            {QUOTES.map((t, i) => (
               <motion.div
-                key={t.author}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.1 }}
-                className="rounded-2xl border border-white/5 bg-white/[0.02] p-8"
+                key={t.who}
+                {...fade(i * 0.1)}
+                className="relative rounded-[20px] border border-white/[0.06] p-8"
+                style={{ background: "rgba(255,255,255,0.015)" }}
               >
-                <div className="flex gap-1 text-amber-400">
-                  {[...Array(5)].map((_, j) => (
-                    <Star key={j} className="h-4 w-4 fill-current" />
-                  ))}
+                <div className="flex gap-0.5 text-amber-400/80">
+                  {Array.from({ length: 5 }).map((_, j) => <Star key={j} className="h-3.5 w-3.5 fill-current" />)}
                 </div>
-                <p className="mt-4 text-sm leading-relaxed text-zinc-300">"{t.quote}"</p>
+                <p className="mt-5 text-[15px] leading-[1.7] text-zinc-300 italic">"{t.q}"</p>
                 <div className="mt-6 flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-full bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center text-xs font-bold">
-                    {t.author.split(" ").map(n => n[0]).join("")}
+                  <div
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-[12px] font-bold text-white"
+                    style={{ background: "linear-gradient(135deg, #667eea, #764ba2)" }}
+                  >
+                    {t.who.split(" ").map((n) => n[0]).join("")}
                   </div>
                   <div>
-                    <p className="text-sm font-medium">{t.author}</p>
-                    <p className="text-xs text-zinc-500">{t.role}</p>
+                    <p className="text-[14px] font-semibold">{t.who}</p>
+                    <p className="text-[12px] text-zinc-500">{t.role}</p>
                   </div>
                 </div>
-                <div className="mt-4 rounded-lg bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400 inline-block">
+                <span className="mt-4 inline-block rounded-full bg-emerald-500/[0.08] px-3 py-1 text-[12px] font-semibold text-emerald-400 ring-1 ring-emerald-500/20">
                   {t.metric}
-                </div>
+                </span>
               </motion.div>
             ))}
           </div>
         </div>
       </section>
 
-      {/* ── PRICING ── */}
-      <section id="pricing" className="relative py-32">
-        <div className="mx-auto max-w-6xl px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: "-100px" }}
-            className="text-center"
-          >
-            <SectionBadge>
-              <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
-              Pricing
-            </SectionBadge>
-            <h2 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
-              Simple,{" "}
-              <span className="bg-gradient-to-r from-emerald-400 to-teal-400 bg-clip-text text-transparent">
-                transparent
-              </span>{" "}
-              pricing
+      {/* ─── PRICING ─── */}
+      <section id="pricing" className="relative py-32 sm:py-40">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
+
+        {/* background glow behind popular */}
+        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[600px] w-[600px] rounded-full opacity-[0.08]"
+          style={{ background: "radial-gradient(circle, #667eea, transparent 70%)", filter: "blur(80px)" }} />
+
+        <div className="relative mx-auto max-w-[1100px] px-6">
+          <motion.div {...fade()} className="mb-16 text-center">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.2em] text-[#667eea]">Pricing</p>
+            <h2 className="mt-3 text-[clamp(2rem,4.5vw,3rem)] font-bold tracking-[-0.03em]" style={{ fontFamily: FD }}>
+              Simple. Transparent. No&nbsp;gotchas.
             </h2>
-            <p className="mx-auto mt-4 max-w-xl text-zinc-400">
-              Start free, upgrade when you need more. Cancel anytime.
-            </p>
+            <p className="mx-auto mt-3 max-w-[400px] text-[15px] text-zinc-400">Start free. Upgrade when you need more. Cancel anytime.</p>
           </motion.div>
 
-          <div className="mt-12 grid gap-6 sm:grid-cols-3">
-            {PRICING.map((p, i) => (
+          <div className="grid gap-5 sm:grid-cols-3">
+            {PLANS.map((p, i) => (
               <motion.div
                 key={p.name}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.1 }}
-                className={`relative rounded-2xl border p-8 ${
-                  p.popular
-                    ? "border-violet-500/50 bg-gradient-to-b from-violet-500/10 to-transparent shadow-lg shadow-violet-500/10"
-                    : "border-white/5 bg-white/[0.02]"
+                {...fade(i * 0.1)}
+                className={`relative rounded-[20px] border p-8 ${
+                  p.pop
+                    ? "border-[#667eea]/40 shadow-[0_0_60px_-20px_rgba(102,126,234,0.3)]"
+                    : "border-white/[0.06]"
                 }`}
+                style={{ background: p.pop ? "rgba(102,126,234,0.04)" : "rgba(255,255,255,0.015)" }}
               >
-                {p.popular && (
-                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-gradient-to-r from-[#667eea] to-[#764ba2] px-4 py-1 text-xs font-semibold">
-                    Most Popular
-                  </div>
+                {p.pop && (
+                  <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full px-4 py-1 text-[11px] font-bold uppercase tracking-[0.1em] text-white"
+                    style={{ background: "linear-gradient(135deg, #667eea, #764ba2)" }}>
+                    Most popular
+                  </span>
                 )}
-                <h3 className="text-lg font-semibold">{p.name}</h3>
-                <p className="mt-1 text-sm text-zinc-500">{p.desc}</p>
-                <div className="mt-6">
-                  <span className="text-4xl font-bold">${p.price}</span>
-                  <span className="text-zinc-500">{p.period}</span>
+                <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-zinc-500">{p.name}</p>
+                <p className="mt-1 text-[13px] text-zinc-500">{p.desc}</p>
+                <div className="mt-5 flex items-baseline gap-1">
+                  <span className="text-[42px] font-bold tracking-tight" style={{ fontFamily: FD }}>${p.price}</span>
+                  <span className="text-[14px] text-zinc-500">/mo</span>
                 </div>
-                <button
-                  onClick={() => window.location.href = "/login"}
-                  className={`mt-6 w-full rounded-xl py-3 text-sm font-semibold transition-all duration-300 hover:scale-[1.02] ${
-                    p.popular
-                      ? "bg-gradient-to-r from-[#667eea] to-[#764ba2] text-white shadow-md shadow-violet-500/25"
-                      : "border border-white/10 bg-white/5 text-white hover:bg-white/10"
+                <a
+                  href="/login"
+                  className={`mt-6 block w-full rounded-[10px] py-3 text-center text-[14px] font-semibold transition-all duration-300 hover:scale-[1.02] ${
+                    p.pop
+                      ? "text-white shadow-md shadow-violet-500/20"
+                      : "border border-white/[0.1] bg-white/[0.04] text-white hover:bg-white/[0.08]"
                   }`}
+                  style={p.pop ? { background: "linear-gradient(135deg, #667eea, #764ba2)" } : undefined}
                 >
-                  {p.cta}
-                </button>
+                  {p.price >= 499 ? "Book a demo" : "Start free trial"}
+                </a>
                 <ul className="mt-6 space-y-3">
                   {p.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2 text-sm text-zinc-400">
-                      <Check className="mt-0.5 h-4 w-4 flex-shrink-0 text-emerald-400" />
+                    <li key={f} className="flex items-start gap-2.5 text-[13px] text-zinc-400">
+                      <Check className="mt-[3px] h-4 w-4 flex-shrink-0 text-emerald-400/70" />
                       {f}
                     </li>
                   ))}
@@ -645,56 +413,48 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── FINAL CTA ── */}
-      <section className="relative py-32">
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-violet-950/20 to-transparent" />
-        <motion.div
-          initial={{ opacity: 0, y: 30 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          className="relative mx-auto max-w-3xl px-6 text-center"
-        >
-          <h2 className="text-4xl font-bold tracking-tight sm:text-5xl">
-            Ready to{" "}
-            <span className="bg-gradient-to-r from-[#667eea] to-[#764ba2] bg-clip-text text-transparent">
-              10x your content output
-            </span>
-            ?
+      {/* ─── FINAL CTA ─── */}
+      <section className="relative py-32 sm:py-40">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
+        <div className="pointer-events-none absolute inset-0 opacity-20"
+          style={{ background: "radial-gradient(ellipse at 50% 100%, #667eea, transparent 60%)", filter: "blur(60px)" }} />
+        <motion.div {...fade()} className="relative mx-auto max-w-[600px] px-6 text-center">
+          <h2
+            className="text-[clamp(2.2rem,5vw,3.5rem)] font-bold leading-[1.1] tracking-[-0.03em]"
+            style={{ fontFamily: FD }}
+          >
+            Your competitors are<br />already using AI ads.
           </h2>
-          <p className="mx-auto mt-4 max-w-xl text-lg text-zinc-400">
-            Join thousands of marketers using AI to create winning ads faster than ever.
+          <p className="mx-auto mt-5 max-w-[420px] text-[16px] leading-[1.7] text-zinc-400">
+            Stop paying $200 per UGC video. Start generating 50 variants for less than a coffee.
           </p>
-          <div className="mt-8">
-            <GradientButton onClick={() => window.location.href = "/login"} size="lg">
-              Start Creating Free
-            </GradientButton>
-          </div>
-          <p className="mt-4 text-sm text-zinc-500">
-            No credit card required · 5 free videos · Cancel anytime
-          </p>
+          <a
+            href="/login"
+            className="group mt-8 inline-flex items-center gap-2.5 rounded-[12px] px-8 py-4 text-[15px] font-semibold text-white shadow-[0_0_50px_-10px_rgba(102,126,234,0.5)] transition-all duration-300 hover:scale-[1.04]"
+            style={{ background: "linear-gradient(135deg, #667eea, #764ba2)" }}
+          >
+            Start creating free
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+          </a>
+          <p className="mt-4 text-[12px] text-zinc-600">No credit card · Cancel anytime</p>
         </motion.div>
       </section>
 
-      {/* ── FOOTER ── */}
-      <footer className="border-t border-white/5 py-12">
-        <div className="mx-auto max-w-7xl px-6">
-          <div className="flex flex-col items-center justify-between gap-6 sm:flex-row">
-            <div className="flex items-center gap-2">
-              <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#667eea] to-[#764ba2] flex items-center justify-center">
-                <Play className="h-4 w-4 text-white fill-white" />
-              </div>
-              <span className="font-semibold">{BRAND}</span>
+      {/* ─── FOOTER ─── */}
+      <footer className="border-t border-white/[0.05] py-10">
+        <div className="mx-auto flex max-w-[1240px] flex-col items-center justify-between gap-5 px-6 sm:flex-row">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#667eea] to-[#764ba2]">
+              <Play className="h-3 w-3 fill-white text-white" />
             </div>
-            <div className="flex gap-8 text-sm text-zinc-500">
-              <a href="#" className="transition-colors hover:text-zinc-300">Privacy</a>
-              <a href="#" className="transition-colors hover:text-zinc-300">Terms</a>
-              <a href="#" className="transition-colors hover:text-zinc-300">Support</a>
-              <a href="#" className="transition-colors hover:text-zinc-300">Blog</a>
-            </div>
-            <p className="text-sm text-zinc-600">
-              &copy; {new Date().getFullYear()} {BRAND}. All rights reserved.
-            </p>
+            <span className="text-[14px] font-semibold" style={{ fontFamily: FD }}>{BRAND}</span>
           </div>
+          <div className="flex gap-8 text-[12px] text-zinc-600">
+            {["Privacy", "Terms", "Support", "Blog"].map((l) => (
+              <a key={l} href="#" className="transition-colors hover:text-zinc-400">{l}</a>
+            ))}
+          </div>
+          <p className="text-[12px] text-zinc-700">&copy; {new Date().getFullYear()} {BRAND}</p>
         </div>
       </footer>
     </div>
