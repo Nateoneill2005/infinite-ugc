@@ -64,6 +64,13 @@ if not db.get_user_by_email(_ADMIN_EMAIL):
     db.create_user(_ADMIN_EMAIL, auth.hash_password("Ameryka123$"), "Adrian")
 
 
+# ── Health check ────────────────────────────────────────────────
+
+@app.get("/api/health")
+def api_health():
+    return {"status": "ok"}
+
+
 # ── Security headers ─────────────────────────────────────────────
 
 @app.after_request
