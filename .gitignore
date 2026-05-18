@@ -1,0 +1,48 @@
+# secrets
+.env
+!.env.example
+
+# data + outputs
+data/output/
+data/studio.db
+data/avatars/
+data/reference/*.mp4
+*.mp4
+
+# mastertool (internal training data — never push)
+mastertool/
+ugcmaxxing_master.zip
+*.zip
+
+# frontend build
+frontend/node_modules/
+frontend/dist/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# misc
+*.log
+_tmp/
+_transcript*.txt
+server_log.txt
+
+# junk files (0-byte artifacts)
+0
+120
+2)
+ERROR
+None
+Path
+dict
+max_videos
+str
+{,
+{r.status_code}
+b.dataset.tab
+cb.value).filter(Boolean)
+d.line.trim()
+' '
