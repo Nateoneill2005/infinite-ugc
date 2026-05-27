@@ -1,6 +1,6 @@
-"""Drama Studio generation pipeline — full feature set.
+"""Drama Studio generation pipeline â€” full feature set.
 
-Stages: images → video → vo (per-char voices) → stitch → music → subtitles → export
+Stages: images â†’ video â†’ vo (per-char voices) â†’ stitch â†’ music â†’ subtitles â†’ export
 
 Features:
 - Frame consistency: end frame is image-edit of start frame
@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import base64
 import json as _json
+import logging
+import mimetypes
 import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import requests
 
@@ -43,6 +46,7 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
 REPLICATE_API_TOKEN = os.environ.get("REPLICATE_API_TOKEN")
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY")
 FISH_AUDIO_API_KEY = os.environ.get("FISH_AUDIO_API_KEY")
+POYO_API_KEY = os.environ.get("POYO_API_KEY")
 
 KLING_MODEL = "kwaivgi/kling-v2.5-turbo-pro"
 KLING_V3_MODEL = "kwaivgi/kling-v3-video"
@@ -69,17 +73,69 @@ REPLICATE_BASE = "https://api.replicate.com/v1"
 OPENAI_BASE = "https://api.openai.com/v1"
 ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
 FISH_AUDIO_BASE = "https://api.fish.audio"
+POYO_BASE = "https://api.poyo.ai"
+
+# Atlas Cloud (Wan unrestricted + cheaper Seedance)
+ATLASCLOUD_API_KEY = os.environ.get("ATLASCLOUD_API_KEY")
+ATLASCLOUD_BASE = "https://api.atlascloud.ai/api/v1"
+ATLAS_WAN_TURBO_SPICY = "atlascloud/wan-2.2-turbo-spicy/image-to-video"
+ATLAS_WAN_SPICY = "alibaba/wan-2.2-spicy/image-to-video"
+ATLAS_WAN_27_I2V = "alibaba/wan-2.7/image-to-video"
+# Canonical Seedance 2.0 Fast on Atlas Cloud (reference-to-video only).
+ATLAS_SEEDANCE_FAST_REF2V = "bytedance/seedance-2.0-fast/reference-to-video"
+# Deprecated alias — canonical model is reference-to-video (not image-to-video).
+ATLAS_SEEDANCE_FAST_R2V = ATLAS_SEEDANCE_FAST_REF2V
+ATLAS_SEEDANCE_FAST_I2V = ATLAS_SEEDANCE_FAST_REF2V  # noqa: legacy import name
+PRICE_ATLAS_WAN_TURBO_PER_SEC = 0.02
+PRICE_ATLAS_WAN_SPICY_PER_SEC = 0.03
+PRICE_ATLAS_WAN_27_PER_SEC = 0.10
+PRICE_ATLAS_SEEDANCE_FAST_PER_SEC = 0.076
 
 # Audio timing constants for natural conversation pacing
 LINE_GAP_S = 0.35     # 350ms silence between dialogue lines within a scene
 SCENE_GAP_S = 0.60    # 600ms silence between scenes
 
-# Cached Kling version ID — resolved once per process, avoids per-call API lookup
+# Cached Kling version ID â€” resolved once per process, avoids per-call API lookup
 _kling_version_cache: dict[str, str] = {}
 
 
 class Cancelled(Exception):
     pass
+
+
+logger = logging.getLogger("drama_studio.pipeline")
+
+
+def _resolve_video_model(config: dict, default: str | None = None) -> str:
+    """Map episode config to pipeline animate model (seedance | kling-v3)."""
+    if default is None:
+        env_default = (os.environ.get("DEFAULT_VIDEO_MODEL") or "kling-v3").strip().lower()
+        default = "seedance" if env_default.startswith("seedance") else env_default
+    vm = (config.get("video_model") or "").strip().lower()
+    if vm:
+        norm = vm.replace("-", "_").replace(".", "_")
+        if norm in (
+            "seedance", "seedance_2_0", "seedance_20", "seedance_2_0_fast",
+            "seedance_20_fast", "seedance_fast",
+        ) or norm.startswith("seedance"):
+            return "seedance"
+        return vm
+    am = (config.get("ai_model") or "").strip().lower().replace("-", "_").replace(".", "_")
+    if am in (
+        "seedance", "seedance_fast", "seedance_2_0", "seedance_20",
+        "seedance_2_0_fast", "seedance_20_fast",
+    ) or am.startswith("seedance"):
+        return "seedance"
+    return default
+
+
+def _pipeline_log(log: Callable | None, stage: str, message: str) -> None:
+    if log:
+        log(stage, message)
+    logger.info(
+        "pipeline.stage",
+        extra={"stage": stage, "event": "pipeline.stage", "detail": message[:500]},
+    )
 
 
 def _run_ffmpeg(args: list[str], description: str = "") -> None:
@@ -96,7 +152,7 @@ def _run_ffmpeg(args: list[str], description: str = "") -> None:
 
 
 # ---------------------------------------------------------------------------
-# OpenAI image — direct API (requires OPENAI_API_KEY)
+# OpenAI image â€” direct API (requires OPENAI_API_KEY)
 # ---------------------------------------------------------------------------
 
 def gpt_image(prompt: str, out_path: Path,
@@ -163,13 +219,106 @@ def _replicate_run_model(model: str, inputs: dict, poll: int = 4,
     return pred
 
 
+def _effective_gpt_image_provider() -> str:
+    """Prefer PoYo when configured; else Replicate; else OpenAI direct."""
+    if os.environ.get("POYO_API_KEY") or POYO_API_KEY:
+        return "poyo"
+    if REPLICATE_API_TOKEN:
+        return "replicate"
+    if OPENAI_API_KEY:
+        return "openai"
+    raise RuntimeError(
+        "No image provider configured (set POYO_API_KEY, REPLICATE_API_TOKEN, or OPENAI_API_KEY)"
+    )
+
+
+def poyo_gpt_image(prompt: str, out_path: Path,
+                   reference_image: Path | None = None,
+                   quality: str = "high",
+                   size: str = "9:16",
+                   resolution: str = "2K",
+                   timeout_seconds: int = 300) -> Path:
+    """Generate or edit an image with GPT Image 2 via PoYo async API."""
+    if reference_image and Path(reference_image).exists():
+        model = "gpt-image-2-edit"
+        ref_url = _upload_to_poyo(Path(reference_image))
+        input_payload: dict[str, Any] = {
+            "prompt": prompt,
+            "image_urls": [ref_url],
+            "quality": quality,
+            "size": size,
+            "resolution": resolution,
+        }
+    else:
+        model = "gpt-image-2"
+        input_payload = {
+            "prompt": prompt,
+            "quality": quality,
+            "size": size,
+            "resolution": resolution,
+        }
+    logger.info(
+        "ugc.build.image_route",
+        extra={
+            "event": "ugc.build.image_route",
+            "provider": "poyo",
+            "model": model,
+            "has_reference": bool(reference_image and Path(reference_image).exists()),
+        },
+    )
+    task_id = _poyo_submit(model, input_payload)
+    data = _poyo_poll(task_id, poll=5, timeout_seconds=timeout_seconds)
+    files = data.get("files") or []
+    img_url = ""
+    if isinstance(files, list):
+        for f in files:
+            if isinstance(f, dict) and str(f.get("file_type", "")).lower() == "image":
+                img_url = str(f.get("file_url") or "")
+                break
+        if not img_url and files and isinstance(files[0], dict):
+            img_url = str(files[0].get("file_url") or "")
+    if not img_url:
+        raise RuntimeError(f"PoYo GPT Image 2 finished but no image URL in files: {files}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    r = requests.get(img_url, timeout=120)
+    r.raise_for_status()
+    out_path.write_bytes(r.content)
+    return out_path
+
+
+def gpt_image_2(prompt: str, out_path: Path,
+                reference_image: Path | None = None,
+                size: str = "1024x1536",
+                quality: str = "high") -> Path:
+    """GPT Image 2 with provider routing: PoYo → Replicate → OpenAI."""
+    provider = _effective_gpt_image_provider()
+    logger.info(
+        "ugc.build.image_route",
+        extra={
+            "event": "ugc.build.image_route",
+            "provider": provider,
+            "has_reference": bool(reference_image and Path(reference_image).exists()),
+        },
+    )
+    if provider == "poyo":
+        return poyo_gpt_image(
+            prompt, out_path, reference_image=reference_image, quality=quality,
+        )
+    if provider == "replicate":
+        return replicate_gpt_image(
+            prompt, out_path, reference_image=reference_image,
+            size=size, quality=quality,
+        )
+    return gpt_image(prompt, out_path, reference_image=reference_image, size=size)
+
+
 def replicate_gpt_image(prompt: str, out_path: Path,
                         reference_image: Path | None = None,
                         size: str = "1024x1536",
                         quality: str = "high") -> Path:
     """Generate an image with GPT Image 2 via Replicate.
 
-    Works with your existing REPLICATE_API_TOKEN — no separate OpenAI key needed.
+    Works with your existing REPLICATE_API_TOKEN â€” no separate OpenAI key needed.
     Supports reference images for character consistency (img2img mode).
     """
     inputs: dict = {
@@ -202,7 +351,7 @@ def flux_kontext_image(prompt: str, out_path: Path,
     """Generate an image with Flux Kontext Pro via Replicate.
 
     90-95% character fidelity when given a reference image.
-    Uses the same REPLICATE_API_TOKEN — $0.04/image.
+    Uses the same REPLICATE_API_TOKEN â€” $0.04/image.
     """
     inputs: dict = {
         "prompt": prompt,
@@ -236,7 +385,7 @@ def _data_uri(path: Path) -> str:
 
 
 def _resolve_version(model: str, headers: dict) -> str:
-    """Resolve model slug → latest version id, cached per process."""
+    """Resolve model slug â†’ latest version id, cached per process."""
     if model not in _kling_version_cache:
         owner, name = model.split("/")
         r = requests.get(f"{REPLICATE_BASE}/models/{owner}/{name}",
@@ -270,6 +419,1007 @@ def replicate_run(model: str, inputs: dict[str, Any], poll: int = 5,
     if pred["status"] != "succeeded":
         raise RuntimeError(f"Replicate {pred['status']}: {pred.get('error')}")
     return pred
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_csv(name: str, default: str = "") -> list[str]:
+    raw = os.environ.get(name, default)
+    if not raw:
+        return []
+    values = (
+        raw.replace(">", ",")
+        .replace("|", ",")
+        .replace(";", ",")
+        .split(",")
+    )
+    return [item.strip() for item in values if item.strip()]
+
+
+def _normalize_image_source(value: str | None, default: str = "replicate") -> str:
+    raw = (value or "").strip().lower().replace("-", "_")
+    if not raw:
+        raw = default
+    alias_map = {
+        "gpt_image_2": "replicate",
+        "replicate_gpt_image_2": "replicate",
+        "gpt2": "replicate",
+        "gpt_image_1": "openai",
+    }
+    normalized = alias_map.get(raw, raw)
+    return normalized if normalized in {"replicate", "flux", "chatgpt", "openai", "manual"} else default
+
+
+def _effective_image_source(src: str, log: Callable | None = None) -> str:
+    """Use Replicate when ChatGPT Playwright is unavailable (e.g. Railway)."""
+    if src != "chatgpt":
+        return src
+    try:
+        from chatgpt_image import is_logged_in
+        if is_logged_in():
+            return src
+    except Exception:
+        pass
+    msg = "ChatGPT browser not available — falling back to Replicate GPT-Image-2"
+    if log:
+        log("images", msg)
+    else:
+        print(f"[images] {msg}")
+    return "replicate"
+
+
+def _is_single_reference_talking_head(config: dict, video_model: str | None = None) -> bool:
+    """Seedance ref2v talking-head: one still, no start/end frame pair."""
+    if config.get("single_reference_image"):
+        return True
+    style = str(config.get("avatar_style") or "").strip()
+    scenes = config.get("scenes") or []
+    if style != "ugc_talking_head" or len(scenes) > 1:
+        return False
+    vm = video_model or _resolve_video_model(config, default="seedance")
+    return vm == "seedance"
+
+
+def _is_http_url(value: str) -> bool:
+    parsed = urlparse(value.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _is_atlas_asset_url(value: str) -> bool:
+    return (value or "").strip().lower().startswith("asset://")
+
+
+def _is_replicate_cdn_url(value: str) -> bool:
+    """Replicate delivery URLs are not durable refs for Atlas/PoYo."""
+    host = urlparse((value or "").strip()).netloc.lower()
+    return "replicate.delivery" in host or host.endswith(".replicate.delivery")
+
+
+def _upload_seedance_reference(path: Path) -> str:
+    """Upload a local ref for Seedance; Atlas/Supabase when Atlas is primary."""
+    if _seedance_primary_provider() == "atlas":
+        return _upload_to_atlas(path)
+    return _upload_to_replicate(path)
+
+
+def _https_urls_in_obj(obj: Any) -> list[str]:
+    """Collect https URLs from nested upload/generation JSON."""
+    found: list[str] = []
+    if isinstance(obj, str):
+        if _is_http_url(obj):
+            found.append(obj.strip())
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            found.extend(_https_urls_in_obj(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.extend(_https_urls_in_obj(item))
+    return found
+
+
+def _atlas_media_url_from_upload_response(resp_json: dict) -> str:
+    """Pick a public https URL from uploadMedia (docs: data.download_url).
+
+    Some responses put asset:// in download_url but expose https in another field;
+    Seedance reference-to-video expects https:// URLs only.
+    """
+    data = resp_json.get("data") if isinstance(resp_json.get("data"), dict) else {}
+    preferred_keys = (
+        "download_url", "url", "file_url", "public_url", "image_url", "video_url",
+    )
+    for container in (data, resp_json):
+        if not isinstance(container, dict):
+            continue
+        for key in preferred_keys:
+            val = container.get(key)
+            if isinstance(val, str) and _is_http_url(val):
+                return val.strip()
+    https_candidates = _https_urls_in_obj(resp_json)
+    if https_candidates:
+        for url in https_candidates:
+            low = url.lower()
+            if any(token in low for token in ("atlas", "oss", "aliyuncs", "uploads")):
+                return url
+        return https_candidates[0]
+    asset_uri = ""
+    for container in (data, resp_json):
+        if not isinstance(container, dict):
+            continue
+        for key in ("download_url", "url", "asset_url", "asset_id"):
+            val = container.get(key)
+            if isinstance(val, str) and _is_atlas_asset_url(val):
+                asset_uri = val.strip()
+                break
+        if asset_uri:
+            break
+    if asset_uri:
+        raise RuntimeError(
+            f"Atlas upload returned asset URI without public https URL: {asset_uri}. "
+            "reference_images must use https:// per Atlas Seedance docs."
+        )
+    raise RuntimeError(f"Atlas upload response missing public URL: {resp_json}")
+
+
+def _atlas_resolve_reference_url(
+    url: str,
+    *,
+    local_path: Path | str | None = None,
+) -> str:
+    """Ensure Atlas generation inputs use durable https:// URLs (Supabase/Atlas, not Replicate CDN)."""
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    if _is_http_url(raw):
+        if _is_replicate_cdn_url(raw):
+            cached = _download_source_image(raw, Path(os.environ.get("TMPDIR", "/tmp")) / "atlas_refs")
+            if cached:
+                return _upload_to_atlas(cached)
+            raise RuntimeError(
+                f"Atlas reference cannot use Replicate CDN URL: {raw[:120]}"
+            )
+        return raw
+    if _is_atlas_asset_url(raw):
+        logger.warning(
+            "atlas.reference.non_http",
+            extra={
+                "event": "atlas.reference.non_http",
+                "url": raw,
+                "action": "resolve_or_reupload",
+            },
+        )
+        lp = Path(local_path).expanduser() if local_path else None
+        if lp and lp.is_file():
+            return _upload_to_atlas(lp)
+        raise RuntimeError(
+            f"Atlas reference requires https:// URL, got {raw}. "
+            "Provide a local file path or re-upload the asset."
+        )
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = path.resolve()
+    if path.is_file():
+        return _upload_to_atlas(path)
+    raise RuntimeError(f"Cannot resolve Atlas reference URL: {raw}")
+
+
+def _atlas_sanitize_generate_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Normalize media URL fields before generateVideo (https only, no asset://)."""
+    out = dict(inputs)
+    list_keys = ("reference_images", "reference_videos", "reference_audios")
+    for key in list_keys:
+        vals = out.get(key)
+        if not isinstance(vals, list):
+            continue
+        normalized: list[str] = []
+        for item in vals:
+            if not isinstance(item, str):
+                continue
+            resolved = _atlas_resolve_reference_url(item)
+            if resolved and resolved not in normalized:
+                normalized.append(resolved)
+        out[key] = normalized
+    for key in ("image", "image_url"):
+        val = out.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = _atlas_resolve_reference_url(val)
+    return out
+
+
+def _download_source_image(image_url: str, out_dir: Path) -> Path | None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    parsed = urlparse(image_url)
+    suffix = Path(parsed.path).suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        suffix = ".png"
+    local_path = out_dir / f"seedance_source_{int(time.time() * 1000)}{suffix}"
+    try:
+        resp = requests.get(image_url, timeout=180)
+        resp.raise_for_status()
+        local_path.write_bytes(resp.content)
+        return local_path
+    except Exception as exc:
+        print(f"[seedance] WARN: failed to cache source URL locally for fallback: {exc}")
+        return None
+
+
+def _seedance_failure_is_fallback_eligible(error_msg: str) -> bool:
+    msg = (error_msg or "").lower()
+    moderation_signals = (
+        "sensitive",
+        "moderation",
+        "guardrail",
+        "content policy",
+        "flagged",
+        "safety",
+        "e005",
+    )
+    if any(token in msg for token in moderation_signals):
+        return True
+    # Provider failures that should try SEEDANCE_FALLBACK_CHAIN (e.g. PoYo/Replicate).
+    return (
+        "replicate failed" in msg
+        or "replicate canceled" in msg
+        or "atlas cloud" in msg
+        or "atlascloud" in msg
+        or "api.atlascloud.ai" in msg
+        or "400 client error" in msg
+        or "bad request" in msg
+        or "client error" in msg
+        or " 400 " in f" {msg} "
+        or " 422 " in f" {msg} "
+        or " 429 " in f" {msg} "
+        or " 502 " in f" {msg} "
+        or " 503 " in f" {msg} "
+        or "timeout" in msg
+    )
+
+
+def _poyo_submit(model: str, input_payload: dict[str, Any]) -> str:
+    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    if not api_key:
+        raise RuntimeError("POYO_API_KEY not set")
+    r = requests.post(
+        f"{POYO_BASE}/api/generate/submit",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={"model": model, "input": input_payload},
+        timeout=60,
+    )
+    r.raise_for_status()
+    payload = r.json()
+    data = payload.get("data", {}) if isinstance(payload, dict) else {}
+    task_id = data.get("task_id")
+    if not task_id:
+        raise RuntimeError(f"PoYo submit response missing task_id: {payload}")
+    return str(task_id)
+
+
+def _poyo_poll(task_id: str, poll: int = 5, timeout_seconds: int = 600) -> dict[str, Any]:
+    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    if not api_key:
+        raise RuntimeError("POYO_API_KEY not set")
+    deadline = time.time() + timeout_seconds
+    backoff_seconds = poll
+    while True:
+        if time.time() > deadline:
+            raise TimeoutError(f"PoYo task {task_id} >{timeout_seconds}s")
+        r = requests.get(
+            f"{POYO_BASE}/api/generate/status/{task_id}",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=30,
+        )
+        if r.status_code in (429, 500, 502, 503, 504):
+            time.sleep(backoff_seconds)
+            backoff_seconds = min(backoff_seconds * 2, 30)
+            continue
+        r.raise_for_status()
+        payload = r.json()
+        data = payload.get("data", {}) if isinstance(payload, dict) else {}
+        status = str(data.get("status", "")).lower()
+        if status == "finished":
+            return data
+        if status == "failed":
+            raise RuntimeError(f"PoYo failed: {data.get('error_message') or 'unknown error'}")
+        time.sleep(poll)
+
+
+def _poyo_duration(duration: int) -> int:
+    # Seedance 2/2-fast supports integer duration from 4 to 15.
+    return max(4, min(15, int(duration)))
+
+
+def _poyo_resolution(aspect: str) -> str:
+    # Keep default safe; callers can override with POYO_VIDEO_RESOLUTION.
+    return os.environ.get("POYO_VIDEO_RESOLUTION", "720p").strip() or "720p"
+
+
+def _upload_to_poyo(path: Path) -> str:
+    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    if not api_key:
+        raise RuntimeError("POYO_API_KEY not set")
+    with open(path, "rb") as fh:
+        resp = requests.post(
+            f"{POYO_BASE}/api/common/upload/stream",
+            headers={"Authorization": f"Bearer {api_key}"},
+            files={
+                "file": (
+                    path.name,
+                    fh,
+                    mimetypes.guess_type(str(path))[0] or "application/octet-stream",
+                )
+            },
+            data={"file_name": path.name},
+            timeout=90,
+        )
+    resp.raise_for_status()
+    payload = resp.json()
+    data = payload.get("data", {}) if isinstance(payload, dict) else {}
+    file_url = data.get("download_url") or data.get("file_url")
+    if not file_url:
+        raise RuntimeError(f"PoYo upload response missing file URL: {payload}")
+    return str(file_url)
+
+
+def _poyo_i2v(image_url: str, prompt: str, duration: int, aspect: str,
+              timeout_seconds: int = 600,
+              resolution: str | None = None,
+              generate_audio: bool = False,
+              source_image_path: Path | None = None) -> dict[str, Any]:
+    model = os.environ.get("POYO_VIDEO_MODEL", "seedance-2-fast").strip() or "seedance-2-fast"
+    poyo_image_url = image_url
+    if source_image_path and source_image_path.exists():
+        poyo_image_url = _upload_to_poyo(source_image_path)
+    input_payload: dict[str, Any] = {
+        "prompt": prompt,
+        "image_urls": [poyo_image_url],
+        "resolution": resolution or _poyo_resolution(aspect),
+        "duration": _poyo_duration(duration),
+        "aspect_ratio": aspect,
+        "generate_audio": bool(generate_audio),
+    }
+    task_id = _poyo_submit(model, input_payload)
+    data = _poyo_poll(task_id, poll=5, timeout_seconds=timeout_seconds)
+    files = data.get("files") or []
+    video_url = ""
+    if isinstance(files, list):
+        for f in files:
+            if isinstance(f, dict) and str(f.get("file_type", "")).lower() == "video":
+                video_url = str(f.get("file_url") or "")
+                break
+        if not video_url and files and isinstance(files[0], dict):
+            video_url = str(files[0].get("file_url") or "")
+    if not video_url:
+        raise RuntimeError(f"PoYo finished but no video URL in files: {files}")
+    return {
+        "provider": "poyo",
+        "model": model,
+        "task_id": task_id,
+        "status": data.get("status"),
+        "output_url": video_url,
+        "input_image_url": poyo_image_url,
+        "raw": data,
+    }
+
+
+def _seedance_fallback_chain() -> list[str]:
+    aliases = {
+        "poyo": "poyo",
+        "po_yo": "poyo",
+        "atlas": "atlas",
+        "atlascloud": "atlas",
+        "atlas_cloud": "atlas",
+        "replicate": "replicate",
+    }
+    providers: list[str] = []
+    for raw in _env_csv("SEEDANCE_FALLBACK_CHAIN", default="atlascloud,poyo,replicate"):
+        normalized = aliases.get(raw.strip().lower().replace("-", "_"))
+        if normalized and normalized not in providers:
+            providers.append(normalized)
+    return providers or ["atlas", "poyo", "replicate"]
+
+
+def _atlas_seedance_model() -> str:
+    """Always use Atlas reference-to-video fast model (env overrides are normalized)."""
+    raw = (os.environ.get("ATLAS_SEEDANCE_MODEL", "") or "").strip()
+    if not raw:
+        return ATLAS_SEEDANCE_FAST_REF2V
+    normalized = raw.lower().replace("_", "-")
+    legacy_aliases = {
+        "fast": ATLAS_SEEDANCE_FAST_REF2V,
+        "seedance-2-fast": ATLAS_SEEDANCE_FAST_REF2V,
+        "seedance-2.0-fast": ATLAS_SEEDANCE_FAST_REF2V,
+        "bytedance/seedance-2.0-fast/image-to-video": ATLAS_SEEDANCE_FAST_REF2V,
+        "bytedance/seedance-2.0-fast/text-to-video": ATLAS_SEEDANCE_FAST_REF2V,
+    }
+    resolved = legacy_aliases.get(normalized, raw)
+    if resolved != ATLAS_SEEDANCE_FAST_REF2V:
+        logger.warning(
+            "ATLAS_SEEDANCE_MODEL=%s remapped to canonical %s",
+            raw,
+            ATLAS_SEEDANCE_FAST_REF2V,
+        )
+        return ATLAS_SEEDANCE_FAST_REF2V
+    return ATLAS_SEEDANCE_FAST_REF2V
+
+
+def _normalize_atlas_media_url(url: str) -> str:
+    """Map asset:// URIs to public https://storage.atlascloud.ai/... (no I/O)."""
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if u.startswith("asset://"):
+        path = u[len("asset://"):].lstrip("/")
+        return f"https://storage.atlascloud.ai/{path}"
+    return u
+
+
+def _atlas_video_url_from_response(data: dict[str, Any]) -> str:
+    """Parse completed prediction: data.outputs[0] per Atlas generateVideo schema."""
+    outputs = data.get("outputs") or []
+    if not outputs:
+        out_obj = data.get("output", {})
+        if isinstance(out_obj, dict):
+            outputs = [out_obj.get("video_url") or out_obj.get("url", "")]
+        elif isinstance(out_obj, str):
+            outputs = [out_obj]
+        elif isinstance(out_obj, list):
+            outputs = out_obj
+    if not outputs:
+        return ""
+    first = outputs[0]
+    if isinstance(first, dict):
+        raw = first.get("url") or first.get("video_url") or first.get("download_url") or ""
+    else:
+        raw = first
+    return _normalize_atlas_media_url(str(raw or ""))
+
+
+_SEEDANCE_DUAL_REF_PROMPT_PREFIX = (
+    "[Image1] is the full scene reference. [Image2] is the face identity reference only. "
+    "The person in [Image1] must have the exact face from [Image2]. "
+    "@Image1 is the full scene reference. @Image2 is the face identity reference only. "
+    "The person in @Image1 must have the exact face from @Image2. "
+)
+
+
+def _compose_seedance_dual_ref_prompt(base_prompt: str) -> str:
+    """Prepend Replicate [Image1]/[Image2] mapping for Canva face-cutout dual ref."""
+    base = (base_prompt or "").strip()
+    if not base:
+        return _SEEDANCE_DUAL_REF_PROMPT_PREFIX.strip()
+    marker = "[Image1] is the full scene reference"
+    if marker in base or "@Image1 is the full scene reference" in base:
+        return base
+    return _SEEDANCE_DUAL_REF_PROMPT_PREFIX + base
+
+
+def _same_path(a: Path | str | None, b: Path | str | None) -> bool:
+    if not a or not b:
+        return False
+    try:
+        pa = Path(a).expanduser().resolve()
+        pb = Path(b).expanduser().resolve()
+        return pa == pb or pa.samefile(pb)
+    except (OSError, ValueError):
+        return str(a).strip() == str(b).strip()
+
+
+def _upload_seedance_ref_paths(
+    paths: list[Path | str] | None,
+    *,
+    use_atlas: bool,
+    exclude: Path | str | None = None,
+) -> list[str]:
+    """Upload local reference files; skip duplicates and the scene still path."""
+    urls: list[str] = []
+    seen_paths: set[str] = set()
+    for raw in paths or []:
+        p = Path(str(raw).strip()).expanduser()
+        if not p.exists() or not p.is_file():
+            continue
+        key = str(p.resolve())
+        if key in seen_paths or _same_path(p, exclude):
+            continue
+        seen_paths.add(key)
+        urls.append(_upload_to_atlas(p) if use_atlas else _upload_to_replicate(p))
+    return urls
+
+
+def _compose_seedance_extra_refs_prompt(
+    base_prompt: str,
+    *,
+    num_extra_refs: int,
+    has_face_cutout: bool,
+) -> str:
+    """Map avatar/product uploads to [ImageN] slots after scene (+ optional face)."""
+    if num_extra_refs <= 0:
+        return base_prompt
+    base = (base_prompt or "").strip()
+    start_idx = 3 if has_face_cutout else 2
+    parts: list[str] = []
+    if num_extra_refs >= 1:
+        parts.append(
+            f"[Image{start_idx}] is the avatar/person identity reference — preserve "
+            f"exact face, hair, skin texture, and wardrobe from this image. "
+            f"@Image{start_idx} is the avatar identity reference."
+        )
+    if num_extra_refs >= 2:
+        idx = start_idx + 1
+        parts.append(
+            f"[Image{idx}] is the product reference — preserve exact packaging, label, "
+            f"colors, and product shape from this image. @Image{idx} is the product reference."
+        )
+    if num_extra_refs > 2:
+        for offset in range(2, num_extra_refs):
+            idx = start_idx + offset
+            parts.append(
+                f"[Image{idx}] is an additional visual reference — match it exactly. "
+                f"@Image{idx} is an additional reference."
+            )
+    prefix = " ".join(parts) + " "
+    if "avatar identity reference" in base.lower():
+        return base
+    return prefix + base
+
+
+def _seedance_auto_face_url(
+    source_image_path: Path | None,
+    *,
+    auto_face_cutout: bool | None = None,
+) -> str | None:
+    """Crop face from scene still; host on Supabase/Atlas when Atlas is primary."""
+    if auto_face_cutout is None:
+        auto_face_cutout = _env_flag("SEEDANCE_AUTO_FACE_CUTOUT", default=True)
+    if not auto_face_cutout or not source_image_path or not source_image_path.exists():
+        return None
+    try:
+        from face_cutout import extract_face_cutout
+
+        cutout_path = extract_face_cutout(source_image_path)
+        if not cutout_path:
+            return None
+        return _upload_seedance_reference(cutout_path)
+    except Exception as exc:
+        print(f"[seedance] WARN: auto face cutout failed, single-image fallback: {exc}")
+        return None
+
+
+def _replicate_auto_face_url(
+    source_image_path: Path | None,
+    *,
+    auto_face_cutout: bool | None = None,
+) -> str | None:
+    """Backward-compatible alias for auto face cutout upload."""
+    return _seedance_auto_face_url(
+        source_image_path, auto_face_cutout=auto_face_cutout,
+    )
+
+
+def _apply_replicate_dual_face_ref(
+    replicate_inputs: dict[str, Any],
+    *,
+    scene_image_url: str,
+    face_image_url: str,
+    prompt: str,
+) -> dict[str, Any]:
+    """Replicate-only: scene=start frame + reference_images [scene, face]."""
+    out = dict(replicate_inputs)
+    scene = scene_image_url.strip()
+    face = face_image_url.strip()
+    out["image"] = scene
+    out["reference_images"] = [scene, face]
+    out["prompt"] = _compose_seedance_dual_ref_prompt(prompt)
+    return out
+
+
+def _atlas_seedance_r2v(
+    image_url: str,
+    prompt: str,
+    duration: int,
+    aspect: str,
+    timeout_seconds: int = 600,
+    resolution: str | None = None,
+    generate_audio: bool = False,
+    source_image_path: Path | None = None,
+    face_image_url: str | None = None,
+    scene_image_url: str | None = None,
+    reference_video_url: str | None = None,
+    extra_reference_urls: list[str] | None = None,
+) -> dict[str, Any]:
+    scene_url = (scene_image_url or image_url).strip()
+    scene_local: Path | None = None
+    if source_image_path and source_image_path.exists():
+        scene_local = source_image_path
+    elif scene_url and not _is_http_url(scene_url):
+        scene_path = Path(scene_url).expanduser()
+        if scene_path.exists():
+            scene_local = scene_path
+    if scene_local:
+        atlas_scene_url = _upload_to_atlas(scene_local)
+    else:
+        atlas_scene_url = _atlas_resolve_reference_url(
+            scene_url, local_path=scene_local,
+        )
+    ref_images = [atlas_scene_url]
+    face_url = _atlas_resolve_reference_url((face_image_url or "").strip())
+    has_face = bool(face_url)
+    if face_url:
+        ref_images.append(face_url)
+        prompt = _compose_seedance_dual_ref_prompt(prompt)
+    for extra_url in extra_reference_urls or []:
+        u = _atlas_resolve_reference_url((extra_url or "").strip())
+        if u and u not in ref_images:
+            ref_images.append(u)
+    num_extra = len(ref_images) - (2 if has_face else 1)
+    if num_extra > 0:
+        prompt = _compose_seedance_extra_refs_prompt(
+            prompt, num_extra_refs=num_extra, has_face_cutout=has_face,
+        )
+    ref_videos: list[str] = []
+    video_ref = (reference_video_url or "").strip()
+    if video_ref:
+        ref_videos.append(_atlas_resolve_reference_url(video_ref))
+    # reference-to-video: reference_images only — do not send `image` (first/last frame).
+    payload: dict[str, Any] = {
+        "prompt": prompt,
+        "reference_images": ref_images,
+        "duration": _poyo_duration(duration),
+        "aspect_ratio": aspect,
+        "resolution": (resolution or os.environ.get("ATLAS_VIDEO_RESOLUTION", "720p")).strip() or "720p",
+    }
+    if ref_videos:
+        payload["reference_videos"] = ref_videos
+    # Atlas Seedance ref2v: always request native audio (dialogue in quoted prompt).
+    payload["generate_audio"] = True
+    model = _atlas_seedance_model()
+    logger.info(
+        "seedance.atlas.submit",
+        extra={
+            "event": "seedance.atlas.submit",
+            "atlas_model": model,
+            "duration": payload["duration"],
+            "aspect_ratio": aspect,
+            "dual_face_ref": bool(face_url),
+            "extra_ref_count": max(0, len(ref_images) - 1 - (1 if has_face else 0)),
+            "generate_audio": True,
+            "reference_images": ref_images,
+        },
+    )
+    data = _atlas_run_model(model, payload, timeout_seconds=timeout_seconds)
+    video_url = _atlas_video_url_from_response(data)
+    if not video_url:
+        raise RuntimeError(f"Atlas Cloud returned no output URL: {data}")
+    return {
+        "provider": "atlas",
+        "model": model,
+        "prediction_id": data.get("id"),
+        "status": data.get("status"),
+        "output_url": video_url,
+        "input_image_url": atlas_scene_url,
+        "raw": data,
+    }
+
+
+def _seedance_primary_provider() -> str | None:
+    """Atlas when API key is set; otherwise Replicate. Skipped when SEEDANCE_FORCE_FALLBACK=1."""
+    if _env_flag("SEEDANCE_FORCE_FALLBACK", default=False):
+        return None
+    if ATLASCLOUD_API_KEY:
+        return "atlas"
+    return "replicate"
+
+
+def seedance_generate_with_fallback(
+    image_url: str,
+    prompt: str,
+    duration: int = 5,
+    aspect: str = "9:16",
+    source_image_path: Path | None = None,
+    resolution: str | None = None,
+    generate_audio: bool = False,
+    timeout_seconds: int = 600,
+    face_image_url: str | None = None,
+    scene_image_url: str | None = None,
+    auto_face_cutout: bool | None = None,
+    reference_video_url: str | None = None,
+    reference_video_path: Path | str | None = None,
+    extra_reference_paths: list[Path | str] | None = None,
+    log: Callable | None = None,
+) -> dict[str, Any]:
+    primary = _seedance_primary_provider()
+    logger.info(
+        "seedance.route",
+        extra={
+            "event": "seedance.route",
+            "provider": primary or "fallback",
+            "atlas_configured": bool(ATLASCLOUD_API_KEY),
+            "poyo_configured": bool(os.environ.get("POYO_API_KEY") or POYO_API_KEY),
+            "replicate_configured": bool(REPLICATE_API_TOKEN),
+            "dual_face_ref": bool(face_image_url),
+        },
+    )
+    details: dict[str, Any] = {
+        "provider": primary or "fallback",
+        "fallback_used": False,
+        "fallback_reason": None,
+        "output_url": None,
+        "primary_error": None,
+        "seedance_prediction_id": None,
+        "seedance_prediction_get_url": None,
+        "seedance_status": None,
+        "seedance_error": None,
+        "poyo_task_id": None,
+        "poyo_model": None,
+        "poyo_input_image_url": None,
+        "atlas_prediction_id": None,
+        "atlas_model": ATLAS_SEEDANCE_FAST_REF2V,
+        "atlas_input_image_url": None,
+        "fallback_attempts": [],
+        "dual_face_ref": False,
+        "auto_face_cutout": False,
+        "video_ref": False,
+        "extra_ref_count": 0,
+    }
+
+    use_atlas_uploads = bool(ATLASCLOUD_API_KEY)
+    extra_ref_urls = _upload_seedance_ref_paths(
+        extra_reference_paths,
+        use_atlas=use_atlas_uploads,
+        exclude=source_image_path,
+    )
+    details["extra_ref_count"] = len(extra_ref_urls)
+
+    video_ref_url = (reference_video_url or "").strip()
+    if not video_ref_url and reference_video_path:
+        vid_raw = str(reference_video_path).strip()
+        if vid_raw:
+            if _is_http_url(vid_raw):
+                video_ref_url = vid_raw
+            else:
+                vid_path = Path(vid_raw).expanduser()
+                if not vid_path.is_absolute():
+                    vid_path = vid_path.resolve()
+                if vid_path.exists():
+                    if ATLASCLOUD_API_KEY:
+                        video_ref_url = _upload_to_atlas(vid_path)
+                    else:
+                        video_ref_url = _upload_to_replicate(vid_path)
+    if video_ref_url:
+        details["video_ref"] = True
+
+    scene_url = (scene_image_url or image_url).strip()
+    replicate_inputs: dict[str, Any] = {
+        "prompt": prompt,
+        "image": scene_url,
+        "duration": duration,
+        "aspect_ratio": aspect,
+    }
+    if resolution:
+        replicate_inputs["resolution"] = resolution
+    if generate_audio:
+        replicate_inputs["generate_audio"] = True
+    manual_face_url = (face_image_url or "").strip()
+    face_url = manual_face_url
+    if not face_url:
+        auto_url = _seedance_auto_face_url(
+            source_image_path,
+            auto_face_cutout=auto_face_cutout,
+        )
+        if auto_url:
+            face_url = auto_url
+            details["auto_face_cutout"] = True
+    has_face = bool(face_url)
+    if face_url:
+        replicate_inputs = _apply_replicate_dual_face_ref(
+            replicate_inputs,
+            scene_image_url=scene_url,
+            face_image_url=face_url,
+            prompt=prompt,
+        )
+        details["dual_face_ref"] = True
+    rep_prompt = str(replicate_inputs.get("prompt") or prompt)
+    if extra_ref_urls:
+        rep_ref_images = list(replicate_inputs.get("reference_images") or [scene_url])
+        for u in extra_ref_urls:
+            if u not in rep_ref_images:
+                rep_ref_images.append(u)
+        replicate_inputs["reference_images"] = rep_ref_images
+        rep_prompt = _compose_seedance_extra_refs_prompt(
+            rep_prompt,
+            num_extra_refs=len(extra_ref_urls),
+            has_face_cutout=has_face,
+        )
+        replicate_inputs["prompt"] = rep_prompt
+    if video_ref_url:
+        replicate_inputs["reference_videos"] = [video_ref_url]
+
+    def _apply_atlas_success(atlas_result: dict[str, Any], *, phase: str) -> dict[str, Any]:
+        atlas_model = atlas_result.get("model") or ATLAS_SEEDANCE_FAST_REF2V
+        atlas_pid = atlas_result.get("prediction_id")
+        msg = (
+            f"provider=atlas phase={phase} model={atlas_model} "
+            f"prediction_id={atlas_pid}"
+        )
+        print(f"[seedance] {msg}")
+        _pipeline_log(log, "seedance", msg)
+        details.update({
+            "provider": "atlas",
+            "fallback_used": phase != "primary",
+            "output_url": atlas_result.get("output_url"),
+            "atlas_prediction_id": atlas_pid,
+            "atlas_model": atlas_model,
+            "atlas_input_image_url": atlas_result.get("input_image_url"),
+            "seedance_status": "fallback" if phase != "primary" else "succeeded",
+        })
+        return details
+
+    def _try_atlas(*, phase: str) -> dict[str, Any] | None:
+        if not ATLASCLOUD_API_KEY:
+            return None
+        _pipeline_log(
+            log,
+            "seedance",
+            f"provider=atlas phase={phase} model={ATLAS_SEEDANCE_FAST_REF2V}",
+        )
+        # Atlas: scene + user refs. Dual-ref only for manual face (auto cutout → Replicate fallback).
+        atlas_prompt = prompt
+        if extra_ref_urls:
+            atlas_prompt = _compose_seedance_extra_refs_prompt(
+                prompt,
+                num_extra_refs=len(extra_ref_urls),
+                has_face_cutout=bool(manual_face_url),
+            )
+        atlas_face = manual_face_url or None
+        if atlas_face and _is_replicate_cdn_url(atlas_face):
+            atlas_face = _atlas_resolve_reference_url(atlas_face)
+        atlas_result = _atlas_seedance_r2v(
+            image_url=image_url,
+            prompt=atlas_prompt,
+            duration=duration,
+            aspect=aspect,
+            timeout_seconds=timeout_seconds,
+            source_image_path=source_image_path,
+            resolution=resolution,
+            generate_audio=generate_audio,
+            face_image_url=atlas_face,
+            scene_image_url=scene_url,
+            reference_video_url=video_ref_url or None,
+            extra_reference_urls=extra_ref_urls or None,
+        )
+        details["fallback_attempts"].append(
+            {"provider": "atlas", "status": "succeeded", "phase": phase}
+        )
+        return _apply_atlas_success(atlas_result, phase=phase)
+
+    def _try_replicate(*, phase: str) -> dict[str, Any] | None:
+        _pipeline_log(log, "seedance", f"provider=replicate phase={phase}")
+        pred = replicate_run(
+            SEEDANCE_FAST_MODEL,
+            replicate_inputs,
+            poll=5,
+            timeout_seconds=timeout_seconds,
+        )
+        out = pred.get("output")
+        video_url = out if isinstance(out, str) else (out[0] if out else "")
+        if not video_url:
+            raise RuntimeError(f"Seedance returned no output: {pred}")
+        tag = "fallback" if phase != "primary" else "succeeded"
+        print(
+            f"[seedance] provider=replicate phase={phase}"
+            f" prediction_id={pred.get('id')}"
+        )
+        details["fallback_attempts"].append(
+            {"provider": "replicate", "status": "succeeded", "phase": phase}
+        )
+        details.update({
+            "provider": "replicate",
+            "fallback_used": phase != "primary",
+            "output_url": video_url,
+            "seedance_prediction_id": pred.get("id"),
+            "seedance_prediction_get_url": (pred.get("urls") or {}).get("get"),
+            "seedance_status": tag,
+            "seedance_error": pred.get("error"),
+        })
+        return details
+
+    def _try_poyo(*, phase: str) -> dict[str, Any] | None:
+        poyo_result = _poyo_i2v(
+            image_url=image_url,
+            prompt=prompt,
+            duration=duration,
+            aspect=aspect,
+            timeout_seconds=timeout_seconds,
+            source_image_path=source_image_path,
+            resolution=resolution,
+            generate_audio=generate_audio,
+        )
+        print(
+            f"[seedance] provider=poyo phase={phase}"
+            f" model={poyo_result.get('model')}"
+            f" task_id={poyo_result.get('task_id')}"
+        )
+        details["fallback_attempts"].append(
+            {"provider": "poyo", "status": "succeeded", "phase": phase}
+        )
+        details.update({
+            "provider": "poyo",
+            "fallback_used": phase != "primary",
+            "output_url": poyo_result.get("output_url"),
+            "poyo_task_id": poyo_result.get("task_id"),
+            "poyo_model": poyo_result.get("model"),
+            "poyo_input_image_url": poyo_result.get("input_image_url"),
+            "seedance_status": "fallback" if phase != "primary" else "succeeded",
+        })
+        return details
+
+    if primary == "atlas":
+        try:
+            return _try_atlas(phase="primary")
+        except Exception as e:
+            err = str(e)
+            details["primary_error"] = err
+            _pipeline_log(
+                log,
+                "seedance",
+                f"provider=atlas phase=primary failed: {err[:300]}",
+            )
+            if not _seedance_failure_is_fallback_eligible(err):
+                raise
+            details["fallback_reason"] = "eligible_seedance_failure"
+    elif primary == "replicate":
+        try:
+            return _try_replicate(phase="primary")
+        except Exception as e:
+            err = str(e)
+            details["primary_error"] = err
+            _pipeline_log(
+                log,
+                "seedance",
+                f"provider=replicate phase=primary failed: {err[:300]}",
+            )
+            if not _seedance_failure_is_fallback_eligible(err):
+                raise
+            details["fallback_reason"] = "eligible_seedance_failure"
+    else:
+        details["fallback_reason"] = "forced_by_env"
+        _pipeline_log(log, "seedance", "primary skipped (SEEDANCE_FORCE_FALLBACK)")
+
+    fallback_errors: list[str] = []
+    tried = {primary} if primary else set()
+    for provider in _seedance_fallback_chain():
+        if provider in tried:
+            continue
+        tried.add(provider)
+        _pipeline_log(log, "seedance", f"provider={provider} phase=fallback")
+        try:
+            if provider == "atlas":
+                return _try_atlas(phase="fallback")
+            if provider == "poyo":
+                return _try_poyo(phase="fallback")
+            if provider == "replicate":
+                return _try_replicate(phase="fallback")
+        except Exception as provider_error:
+            err = str(provider_error)
+            fallback_errors.append(f"{provider}: {err}")
+            details["fallback_attempts"].append(
+                {"provider": provider, "status": "failed", "error": err}
+            )
+            fail_msg = f"provider={provider} failed: {err[:400]}"
+            print(f"[seedance fallback] {fail_msg}")
+            _pipeline_log(log, "seedance", fail_msg)
+            if provider == "atlas" and log:
+                log("animate", f"Atlas failed: {err[:500]}")
+            continue
+    raise RuntimeError(
+        "Seedance fallback providers failed. " + " | ".join(fallback_errors)
+    )
 
 
 def kling_i2v(start_img: Path, end_img: Path, prompt: str, out_path: Path,
@@ -328,25 +1478,303 @@ def kling_v3_i2v(start_img: Path, prompt: str, out_path: Path,
     return out_path
 
 
-def seedance_i2v(image_path: Path, prompt: str, out_path: Path,
+def seedance_r2v(image_path: Path | str, prompt: str, out_path: Path,
                  duration: int = 5, aspect: str = "9:16",
-                 timeout_seconds: int = 600) -> Path:
-    """Animate a still image with Seedance 2.0 Fast.
+                 timeout_seconds: int = 600,
+                 resolution: str | None = None,
+                 generate_audio: bool = True,
+                 face_image_path: Path | str | None = None,
+                 auto_face_cutout: bool | None = None,
+                 reference_video_path: Path | str | None = None,
+                 extra_reference_paths: list[Path | str] | None = None,
+                 log: Callable | None = None,
+                 render_meta: dict[str, Any] | None = None) -> Path:
+    """Animate via Seedance 2.0 Fast reference-to-video (Atlas primary, not i2v).
 
+    Atlas payload: reference_images only (no first-frame image field).
     Supports native audio: put dialogue in double quotes in the prompt.
-    Supports multimodal refs: use [Image1] in prompt with image input.
+    Supports multimodal refs: use [Image1] in prompt with reference image.
+    Optional reference_video_path: prior clip as @video_1 for multi-segment continuity.
+    Optional extra_reference_paths: avatar/product refs sent on every clip (deduped vs scene).
+    Optional face_image_path: manual face/avatar identity as second reference (Atlas + Replicate).
+    When face_image_path is omitted, auto_face_cutout may crop from the scene still (Replicate only).
     """
-    image_url = _upload_to_replicate(image_path)
+    source_raw = str(image_path).strip()
+    if not source_raw:
+        raise ValueError("image_path is required")
+    source_image_path: Path | None = None
+    if _is_http_url(source_raw):
+        image_url = source_raw
+        source_image_path = _download_source_image(source_raw, out_path.parent)
+    else:
+        source_image_path = Path(source_raw).expanduser()
+        if not source_image_path.is_absolute():
+            source_image_path = source_image_path.resolve()
+        if not source_image_path.exists():
+            raise FileNotFoundError(f"Seedance source image not found: {source_image_path}")
+        image_url = _upload_seedance_reference(source_image_path)
+
+    face_url: str | None = None
+    if face_image_path:
+        face_raw = str(face_image_path).strip()
+        if face_raw:
+            if _is_http_url(face_raw):
+                face_url = face_raw
+            else:
+                face_path = Path(face_raw).expanduser()
+                if not face_path.is_absolute():
+                    face_path = face_path.resolve()
+                if not face_path.exists():
+                    raise FileNotFoundError(
+                        f"Seedance face cutout not found: {face_path}"
+                    )
+                face_url = _upload_seedance_reference(face_path)
+
+    result = seedance_generate_with_fallback(
+        image_url=image_url,
+        prompt=prompt,
+        duration=duration,
+        aspect=aspect,
+        source_image_path=source_image_path,
+        resolution=resolution,
+        generate_audio=generate_audio,
+        timeout_seconds=timeout_seconds,
+        face_image_url=face_url,
+        scene_image_url=image_url,
+        auto_face_cutout=auto_face_cutout if face_url is None else False,
+        reference_video_path=reference_video_path,
+        extra_reference_paths=extra_reference_paths,
+        log=log,
+    )
+    video_url = str(result.get("output_url") or "")
+    if not video_url:
+        raise RuntimeError(f"Seedance/PoYo returned no output URL: {result}")
+    if render_meta is not None:
+        render_meta.update({
+            "remote_output_url": video_url,
+            "provider": result.get("provider"),
+            "atlas_prediction_id": result.get("atlas_prediction_id"),
+            "atlas_model": result.get("atlas_model"),
+            "seedance_prediction_id": result.get("seedance_prediction_id"),
+        })
+    provider = result.get("provider") or "unknown"
+    atlas_model = result.get("atlas_model") or ATLAS_SEEDANCE_FAST_REF2V
+    _pipeline_log(
+        log,
+        "seedance",
+        f"scene video ok provider={provider}"
+        f" model={atlas_model}"
+        f" atlas_id={result.get('atlas_prediction_id')}"
+        f" replicate_id={result.get('seedance_prediction_id')}",
+    )
+    r = requests.get(video_url, timeout=600, stream=True)
+    r.raise_for_status()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "wb") as fh:
+        for chunk in r.iter_content(chunk_size=65536):
+            fh.write(chunk)
+    return out_path
+
+
+# Legacy names — Atlas Seedance is reference-to-video, not image-to-video.
+_atlas_seedance_i2v = _atlas_seedance_r2v
+seedance_i2v = seedance_r2v
+
+
+# ---------------------------------------------------------------------------
+# Atlas Cloud API helpers (Wan unrestricted + cheaper Seedance)
+# ---------------------------------------------------------------------------
+
+
+def seedance_primary_provider() -> str | None:
+    """Atlas when API key is set; otherwise Replicate."""
+    return _seedance_primary_provider()
+
+
+def _upload_to_atlas(path: Path) -> str:
+    """Upload a file to Atlas Cloud storage, return the download URL."""
+    if not ATLASCLOUD_API_KEY:
+        raise RuntimeError("ATLASCLOUD_API_KEY not set")
+    try:
+        import storage as st
+
+        supabase_url = st.public_url_for_local_file(Path(path))
+        if supabase_url and st.is_http_url(supabase_url):
+            logger.info(
+                "atlas.reference.supabase",
+                extra={
+                    "event": "atlas.reference.supabase",
+                    "path": str(path),
+                    "url": supabase_url[:120],
+                },
+            )
+            return supabase_url
+    except Exception as exc:
+        logger.warning("atlas.reference.supabase_skip path=%s err=%s", path, str(exc)[:200])
+    mime, _ = mimetypes.guess_type(str(path))
+    if not mime:
+        mime = "video/mp4" if path.suffix.lower() in (".mp4", ".mov", ".webm") else "image/png"
+    with open(path, "rb") as fh:
+        resp = requests.post(
+            f"{ATLASCLOUD_BASE}/model/uploadMedia",
+            headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+            files={"file": (path.name, fh, mime)},
+            timeout=120,
+        )
+    resp.raise_for_status()
+    public_url = _normalize_atlas_media_url(
+        _atlas_media_url_from_upload_response(resp.json())
+    )
+    if not _is_http_url(public_url):
+        raise RuntimeError(
+            f"Atlas upload returned non-http URL for {path.name}: {public_url}"
+        )
+    return public_url
+
+
+def _atlas_run_model(model: str, inputs: dict,
+                     poll: int = 5, timeout_seconds: int = 600) -> dict:
+    """Submit a generation request to Atlas Cloud and poll until done.
+
+    Returns the full prediction response dict.
+    """
+    if not ATLASCLOUD_API_KEY:
+        raise RuntimeError("ATLASCLOUD_API_KEY not set")
+    headers = {
+        "Authorization": f"Bearer {ATLASCLOUD_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    sanitized = _atlas_sanitize_generate_inputs(inputs)
+    for key in ("reference_images", "reference_videos", "reference_audios"):
+        vals = sanitized.get(key)
+        if not isinstance(vals, list):
+            continue
+        for item in vals:
+            if isinstance(item, str) and not _is_http_url(item):
+                logger.warning(
+                    "atlas.generate.non_http_reference",
+                    extra={
+                        "event": "atlas.generate.non_http_reference",
+                        "field": key,
+                        "url": item,
+                        "atlas_model": model,
+                    },
+                )
+    body: dict[str, Any] = {"model": model, **sanitized}
+    logger.info(
+        "atlas.generate.request",
+        extra={
+            "event": "atlas.generate.request",
+            "atlas_model": model,
+            "reference_images": sanitized.get("reference_images"),
+            "has_image": bool(sanitized.get("image") or sanitized.get("image_url")),
+        },
+    )
+    r = requests.post(f"{ATLASCLOUD_BASE}/model/generateVideo",
+                      headers=headers, json=body, timeout=120)
+    if not r.ok:
+        body_snip = (r.text or "")[:800]
+        logger.error(
+            "atlas.generate.error",
+            extra={
+                "event": "atlas.generate.error",
+                "atlas_model": model,
+                "http_status": r.status_code,
+                "response_body": body_snip,
+                "reference_images": sanitized.get("reference_images"),
+            },
+        )
+    r.raise_for_status()
+    resp = r.json()
+    data = resp.get("data", resp)
+    poll_url = data.get("urls", {}).get("get")
+    pred_id = data.get("id")
+    logger.info(
+        "atlas.generate.submitted",
+        extra={
+            "event": "atlas.generate.submitted",
+            "atlas_model": model,
+            "atlas_prediction_id": pred_id,
+        },
+    )
+    if not poll_url and not pred_id:
+        raise RuntimeError(f"Atlas Cloud: no prediction ID in response: {resp}")
+    if not poll_url:
+        poll_url = f"{ATLASCLOUD_BASE}/model/prediction/{pred_id}"
+    deadline = time.time() + timeout_seconds
+    while True:
+        if time.time() > deadline:
+            raise TimeoutError(f"Atlas Cloud {model} >{timeout_seconds}s")
+        time.sleep(poll)
+        r = requests.get(
+            poll_url,
+            headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+            timeout=30,
+        )
+        if r.status_code == 404:
+            continue
+        try:
+            result = r.json()
+        except Exception:
+            if r.status_code >= 500:
+                continue
+            r.raise_for_status()
+            continue
+        data = result.get("data", result)
+        status = data.get("status", "")
+        elapsed = int(time.time() - (deadline - timeout_seconds))
+        print(f"    [atlas poll {elapsed}s] status={status} http={r.status_code}")
+        if status in ("completed", "succeeded"):
+            return data
+        if status in ("failed", "timeout"):
+            err_detail = data.get("error") or data.get("message") or data
+            pred_id = data.get("id") or pred_id
+            raise RuntimeError(
+                f"Atlas Cloud {model} {status} (prediction_id={pred_id}): {err_detail}")
+    return data
+
+
+def atlas_prediction_output_url(prediction_id: str) -> str | None:
+    """Fetch outputs[0] for a completed Atlas prediction (episode recovery)."""
+    pid = (prediction_id or "").strip()
+    if not pid or not ATLASCLOUD_API_KEY:
+        return None
+    r = requests.get(
+        f"{ATLASCLOUD_BASE}/model/prediction/{pid}",
+        headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+        timeout=30,
+    )
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    result = r.json()
+    data = result.get("data", result)
+    status = (data.get("status") or "").lower()
+    if status not in ("completed", "succeeded"):
+        return None
+    url = _atlas_video_url_from_response(data)
+    return url or None
+
+
+def atlas_wan_i2v(image_path: Path, prompt: str, out_path: Path,
+                  model: str = ATLAS_WAN_TURBO_SPICY,
+                  duration: int = 5,
+                  timeout_seconds: int = 600) -> Path:
+    """Generate video from image using Atlas Cloud Wan models.
+
+    No face filter â€” use any image directly.
+    Default: Wan 2.2 Turbo Spicy ($0.02/sec, fastest + cheapest).
+    """
+    image_url = _upload_to_atlas(image_path)
     inputs: dict[str, Any] = {
         "prompt": prompt,
         "image": image_url,
         "duration": duration,
-        "aspect_ratio": aspect,
     }
-    pred = replicate_run(SEEDANCE_FAST_MODEL, inputs,
-                         poll=5, timeout_seconds=timeout_seconds)
-    out = pred["output"]
-    video_url = out if isinstance(out, str) else out[0]
+    data = _atlas_run_model(model, inputs, timeout_seconds=timeout_seconds)
+    video_url = _atlas_video_url_from_response(data)
+    if not video_url:
+        raise RuntimeError(f"Atlas Cloud: no output in response: {data}")
     r = requests.get(video_url, timeout=600, stream=True)
     r.raise_for_status()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -371,7 +1799,7 @@ def _upload_to_replicate(path: Path) -> str:
 
 
 def _ensure_lipsync_resolution(video_path: Path) -> Path:
-    """Downscale video to 1080×1920 max if needed (Kling Lip Sync limit)."""
+    """Downscale video to 1080Ã—1920 max if needed (Kling Lip Sync limit)."""
     probe = subprocess.run(
         ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams",
          str(video_path)],
@@ -504,13 +1932,16 @@ def tts_generate(text: str, out_path: Path,
 # Stitch
 # ---------------------------------------------------------------------------
 
-def concat_clips(clips: list[Path], out: Path) -> Path:
+def concat_clips(clips: list[Path], out: Path, *, keep_audio: bool = False) -> Path:
     work = out.parent / "_tmp"
     work.mkdir(parents=True, exist_ok=True)
     list_file = work / "concat.txt"
     list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in clips))
-    _run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(list_file),
-                 "-c", "copy", "-an", str(out)], "concat clips")
+    cmd = ["-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy"]
+    if not keep_audio:
+        cmd.append("-an")
+    cmd.append(str(out))
+    _run_ffmpeg(cmd, "concat clips")
     return out
 
 
@@ -651,7 +2082,7 @@ def _silence(out_path: Path, duration: int = 5) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Virality Scorer (Higgsfield brain_activity — free, 0 credits)
+# Virality Scorer (Higgsfield brain_activity â€” free, 0 credits)
 # ---------------------------------------------------------------------------
 
 def _run_virality_scorer(video_path: Path, ep_dir: Path) -> dict | None:
@@ -802,7 +2233,7 @@ def _analyze_virality_per_scene(
             log("virality", (
                 f"  scene {sa['scene']}: {sa['avg_score']:.3f} "
                 f"({sa['diagnosis']})"
-                f"{' — ' + sa['suggestion'] if sa['suggestion'] else ''}"))
+                f"{' â€” ' + sa['suggestion'] if sa['suggestion'] else ''}"))
 
     return scene_analyses
 
@@ -832,7 +2263,7 @@ def _enhance_motion_prompt(original: str, suggestion: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Hybrid Mode — rapid-cut stills + selective i2v + character VO + word subs
+# Hybrid Mode â€” rapid-cut stills + selective i2v + character VO + word subs
 # Replicates @lillemon3.5 format: mix of static image cuts and animated clips
 # ---------------------------------------------------------------------------
 
@@ -889,7 +2320,7 @@ def build_episode_hybrid(
     cost: Callable = lambda *a: None,
     cancel_flag=None,
     tts_provider: str = "elevenlabs",
-    music_volume: float = 0.18,
+    music_volume: float = 0.20,
     burn_subtitles: bool = True,
     video_model: str = "kling-v3",
 ) -> Path:
@@ -900,13 +2331,13 @@ def build_episode_hybrid(
     - Kling 3.0 i2v with generate_audio=True for EVERY scene
     - Characters talk via dialogue in quotes in the prompt
     - Native lip sync + audio generated by Kling in one pass
-    - No separate TTS — Kling does audio natively
-    - Stitch clips → add subtitles → add music bed
+    - No separate TTS â€” Kling does audio natively
+    - Stitch clips â†’ add subtitles â†’ add music bed
 
     Scene config:
-      image_prompt: str  — prompt for the start frame image
-      motion_prompt: str — prompt for Kling i2v (include dialogue in quotes)
-      duration: int      — clip length in seconds (5-10)
+      image_prompt: str  â€” prompt for the start frame image
+      motion_prompt: str â€” prompt for Kling i2v (include dialogue in quotes)
+      duration: int      â€” clip length in seconds (5-10)
     """
     ep_dir = out_dir / config.get("slug", "episode")
     ep_dir.mkdir(parents=True, exist_ok=True)
@@ -918,29 +2349,69 @@ def build_episode_hybrid(
         if flag and hasattr(flag, "is_set") and flag.is_set():
             raise Cancelled()
 
-    # ── 1. IMAGES — 1 start frame per scene ──
+    # â”€â”€ 1. IMAGES â€” 1 start frame per scene â”€â”€
     log("images", "running")
+    replicate_count = 0
     flux_count = 0
+    openai_count = 0
+    chatgpt_count = 0
+    default_source = _normalize_image_source(
+        config.get("image_source") or os.environ.get("SEEDANCE_SOURCE_IMAGE_SOURCE"),
+        default="flux",
+    )
     for si, sc in enumerate(scenes, 1):
         _ck(cancel_flag)
         img_path = ep_dir / f"s{si:02d}.png"
         if not img_path.exists():
             prompt = sc.get("image_prompt", sc.get("start_prompt", ""))
             ref = _resolve_scene_ref(sc, ep_dir, si, characters_lookup)
+            src = _normalize_image_source(sc.get("image_source"), default=default_source)
+            src = _effective_image_source(src, log=log)
             log("images", f"scene {si}/{len(scenes)}")
             try:
-                flux_kontext_image(prompt, img_path, ref)
-                flux_count += 1
+                if src == "replicate":
+                    try:
+                        replicate_gpt_image(prompt, img_path, ref)
+                        replicate_count += 1
+                    except RuntimeError as e:
+                        if "flagged as sensitive" in str(e) or "E005" in str(e):
+                            log("images", "GPT Image 2 blocked, fallback Flux")
+                            flux_kontext_image(prompt, img_path, ref)
+                            flux_count += 1
+                        else:
+                            raise
+                elif src == "openai":
+                    gpt_image(prompt, img_path, ref)
+                    openai_count += 1
+                elif src == "chatgpt":
+                    chatgpt_generate_image(prompt, img_path, reference_image=ref)
+                    chatgpt_count += 1
+                else:
+                    flux_kontext_image(prompt, img_path, ref)
+                    flux_count += 1
             except Exception as e:
                 log("images", f"ERR s{si}: {e}")
+    if replicate_count:
+        cost("replicate", "gpt-image-2", replicate_count, "images",
+             replicate_count * PRICE_GPT_IMAGE)
     if flux_count:
         cost("replicate", "flux-kontext", flux_count, "images",
              flux_count * PRICE_FLUX_KONTEXT)
-    log("images", f"done — {flux_count} generated")
+    if openai_count:
+        cost("openai", "gpt-image-1", openai_count, "images",
+             openai_count * PRICE_GPT_IMAGE)
+    if chatgpt_count:
+        cost("chatgpt", "playwright", chatgpt_count, "images", 0.0)
+    log("images", (
+        "done â€” "
+        f"gpt2={replicate_count} flux={flux_count} "
+        f"openai={openai_count} chatgpt={chatgpt_count}"
+    ))
 
-    # ── 2. ANIMATE — i2v with native audio for EVERY scene ──
-    use_model = config.get("video_model", video_model)
-    log("animate", f"running ({use_model})")
+    # â”€â”€ 2. ANIMATE â€” i2v with native audio for EVERY scene â”€â”€
+    use_model = _resolve_video_model(config, default=video_model)
+    config["video_model"] = use_model
+    log("animate", f"running ({use_model}, {len(scenes)} scenes)")
     gen_secs = 0
     for si, sc in enumerate(scenes, 1):
         _ck(cancel_flag)
@@ -952,10 +2423,13 @@ def build_episode_hybrid(
             continue
         dur = int(sc.get("duration", 5))
         motion = sc.get("motion_prompt", sc.get("start_prompt", ""))
-        log("animate", f"scene {si}/{len(scenes)} → {use_model} {dur}s")
+        log("animate", f"scene {si}/{len(scenes)} â†’ {use_model} {dur}s")
         try:
             if use_model == "seedance":
-                seedance_i2v(img_path, motion, vid_path, duration=dur)
+                seedance_r2v(
+                    img_path, motion, vid_path,
+                    duration=dur, generate_audio=True, log=log,
+                )
             else:
                 kling_v3_i2v(img_path, motion, vid_path,
                              duration=dur, generate_audio=True)
@@ -963,7 +2437,7 @@ def build_episode_hybrid(
         except Exception as e:
             err_msg = str(e).lower()
             if use_model == "seedance" and "copyright" in err_msg:
-                log("animate", f"s{si} copyright block → fallback Kling 3.0")
+                log("animate", f"s{si} copyright block â†’ fallback Kling 3.0")
                 try:
                     kling_v3_i2v(img_path, motion, vid_path,
                                  duration=dur, generate_audio=True)
@@ -978,9 +2452,9 @@ def build_episode_hybrid(
         price = (PRICE_SEEDANCE_FAST_PER_SEC if use_model == "seedance"
                  else PRICE_KLING_V3_PER_SEC)
         cost("replicate", use_model, gen_secs, "seconds", gen_secs * price)
-    log("animate", f"done — {len(scenes)} scenes, {gen_secs}s video")
+    log("animate", f"done â€” {len(scenes)} scenes, {gen_secs}s video")
 
-    # ── 2.5. TTS DIALOGUE — per-character ElevenLabs voices ──
+    # â”€â”€ 2.5. TTS DIALOGUE â€” per-character ElevenLabs voices â”€â”€
     tts_mode = config.get("tts_voiceover", False)
     if tts_mode:
         log("tts", "generating dialogue")
@@ -1029,7 +2503,7 @@ def build_episode_hybrid(
             concat_audios(scene_vos, full_vo, gap_s=0.15)
         log("tts", "done")
 
-    # ── 3. STITCH — trim dead space + normalize + concat all clips ──
+    # â”€â”€ 3. STITCH â€” trim dead space + normalize + concat all clips â”€â”€
     log("stitch", "assembling")
     segments: list[Path] = []
     for si in range(1, len(scenes) + 1):
@@ -1040,7 +2514,7 @@ def build_episode_hybrid(
             # Strip Kling audio if we're using TTS voiceover
             audio_args = (["-an"] if tts_mode
                          else ["-c:a", "aac", "-b:a", "192k", "-ar", "44100"])
-            # Trim leading silence (dead space) from Kling clips —
+            # Trim leading silence (dead space) from Kling clips â€”
             # detect audio start and skip to 50ms before first sound
             trim_args: list[str] = []
             if not tts_mode:
@@ -1084,9 +2558,9 @@ def build_episode_hybrid(
             "-i", str(concat_file),
             "-c", "copy", str(stitched),
         ], "concat segments")
-    log("stitch", f"done — {len(segments)} clips")
+    log("stitch", f"done â€” {len(segments)} clips")
 
-    # ── 4. EXTRACT AUDIO — for subtitles + music mixing ──
+    # â”€â”€ 4. EXTRACT AUDIO â€” for subtitles + music mixing â”€â”€
     extracted_audio = ep_dir / "extracted_vo.mp3"
     if tts_mode:
         # In TTS mode, use the pre-generated TTS voiceover
@@ -1100,7 +2574,7 @@ def build_episode_hybrid(
             str(extracted_audio),
         ], "extract audio")
 
-    # ── 5. SUBTITLES — word-by-word from extracted audio ──
+    # â”€â”€ 5. SUBTITLES â€” word-by-word from extracted audio â”€â”€
     final_path = ep_dir / "final.mp4"
     if not final_path.exists() and burn_subtitles and extracted_audio.exists():
         log("subtitles", "word-by-word burn")
@@ -1120,31 +2594,35 @@ def build_episode_hybrid(
     elif not final_path.exists():
         _shutil.copy(str(stitched), str(final_path))
 
-    # ── 6. SFX — shutter between cuts, riser before climax ──
+    # â”€â”€ 6. SFX â€” shutter between cuts, riser before climax â”€â”€
     if final_path.exists() and len(scenes) > 1:
         sfx_out = ep_dir / "final_sfx.mp4"
         if not sfx_out.exists():
             try:
                 _add_sfx_at_cuts(final_path, sfx_out, scenes)
                 _shutil.move(str(sfx_out), str(final_path))
-                log("sfx", "done — shutter + riser")
+                log("sfx", "done â€” shutter + riser")
             except Exception as e:
                 log("sfx", f"skip: {e}")
 
-    # ── 7. MUSIC BED — mix under existing audio ──
+    # â”€â”€ 7. MUSIC BED â€” mix under existing audio â”€â”€
     if final_path.exists():
         music_out = ep_dir / "final_music.mp4"
         if not music_out.exists():
             try:
-                track = music_mod.pick_track(config.get("music_track") or config.get("template_id"))
+                track = music_mod.pick_track_from_config(config)
                 if track and extracted_audio.exists():
+                    eff_vol = music_mod.resolve_music_volume(
+                        config, final_path, audio_path=extracted_audio,
+                        default=music_volume,
+                    )
                     music_mod.mix_music_under_vo(
                         final_path, extracted_audio, track,
-                        music_out, music_volume=music_volume)
+                        music_out, music_volume=eff_vol)
                     _shutil.move(str(music_out), str(final_path))
-                    log("music", f"done — {track.name}")
+                    log("music", f"done â€” {track.name}")
                 else:
-                    log("music", "skip — no tracks in music_library/")
+                    log("music", "skip â€” no tracks in music_library/")
             except Exception as e:
                 log("music", f"skip: {e}")
 
@@ -1232,25 +2710,25 @@ def build_episode_flashloop(
     cost: Callable = lambda *a: None,
     cancel_flag=None,
     tts_provider: str = "elevenlabs",
-    music_volume: float = 0.18,
+    music_volume: float = 0.20,
     video_model: str = "kling-v3",
 ) -> Path:
     """Flashloop-style pipeline: per-character TTS + i2v + ASS captions + SFX.
 
     Replicates the exact Flashloop drama workflow:
-    1. IMAGES  — Flux Kontext keyframe per scene (with character refs)
-    2. VIDEO   — Kling 3.0 i2v animation (audio stripped, video only)
-    3. VOICE   — Per-character ElevenLabs TTS dialogue
-    4. CAPTION — TikTok-style bouncing ASS subtitles (Whisper alignment)
-    5. SFX     — Shutter between cuts, riser before climax
-    6. MUSIC   — BGM ducked under voice at music_volume
-    7. ASSEMBLY — ffmpeg stitch: video(muted) + TTS + captions + SFX + music
+    1. IMAGES  â€” Flux Kontext keyframe per scene (with character refs)
+    2. VIDEO   â€” Kling 3.0 i2v animation (audio stripped, video only)
+    3. VOICE   â€” Per-character ElevenLabs TTS dialogue
+    4. CAPTION â€” TikTok-style bouncing ASS subtitles (Whisper alignment)
+    5. SFX     â€” Shutter between cuts, riser before climax
+    6. MUSIC   â€” BGM ducked under voice at music_volume
+    7. ASSEMBLY â€” ffmpeg stitch: video(muted) + TTS + captions + SFX + music
 
     Scene config:
-      image_prompt: str        — Flux prompt for start frame
-      motion_prompt: str       — Kling i2v prompt (motion/action only)
-      duration: int            — clip length (5-10s)
-      dialogue: list[dict]     — [{"line": str, "character_id": int}, ...]
+      image_prompt: str        â€” Flux prompt for start frame
+      motion_prompt: str       â€” Kling i2v prompt (motion/action only)
+      duration: int            â€” clip length (5-10s)
+      dialogue: list[dict]     â€” [{"line": str, "character_id": int}, ...]
     """
     ep_dir = out_dir / config.get("slug", "episode")
     ep_dir.mkdir(parents=True, exist_ok=True)
@@ -1262,7 +2740,7 @@ def build_episode_flashloop(
         if flag and hasattr(flag, "is_set") and flag.is_set():
             raise Cancelled()
 
-    # ── 1. IMAGES — per-scene keyframes ──
+    # â”€â”€ 1. IMAGES â€” per-scene keyframes â”€â”€
     log("images", "running")
     flux_count = 0
     for si, sc in enumerate(scenes, 1):
@@ -1280,11 +2758,12 @@ def build_episode_flashloop(
     if flux_count:
         cost("replicate", "flux-kontext", flux_count, "images",
              flux_count * PRICE_FLUX_KONTEXT)
-    log("images", f"done — {flux_count} generated")
+    log("images", f"done â€” {flux_count} generated")
 
-    # ── 2. VIDEO — animate keyframes (Kling i2v, audio NOT used) ──
-    use_model = config.get("video_model", video_model)
-    log("animate", f"running ({use_model})")
+    # â”€â”€ 2. VIDEO â€” animate keyframes (Kling i2v, audio NOT used) â”€â”€
+    use_model = _resolve_video_model(config, default=video_model)
+    config["video_model"] = use_model
+    log("animate", f"running ({use_model}, {len(scenes)} scenes)")
     gen_secs = 0
     for si, sc in enumerate(scenes, 1):
         _ck(cancel_flag)
@@ -1294,7 +2773,7 @@ def build_episode_flashloop(
             continue
         dur = int(sc.get("duration", 8))
         motion = sc.get("motion_prompt", "")
-        log("animate", f"scene {si}/{len(scenes)} → {use_model} {dur}s")
+        log("animate", f"scene {si}/{len(scenes)} â†’ {use_model} {dur}s")
         try:
             kling_v3_i2v(img_path, motion, vid_path,
                          duration=dur, generate_audio=True)
@@ -1305,9 +2784,9 @@ def build_episode_flashloop(
     if gen_secs:
         price = PRICE_KLING_V3_PER_SEC
         cost("replicate", use_model, gen_secs, "seconds", gen_secs * price)
-    log("animate", f"done — {len(scenes)} scenes, {gen_secs}s video")
+    log("animate", f"done â€” {len(scenes)} scenes, {gen_secs}s video")
 
-    # ── 3. VOICE — per-character ElevenLabs TTS dialogue ──
+    # â”€â”€ 3. VOICE â€” per-character ElevenLabs TTS dialogue â”€â”€
     log("voice", "generating per-character dialogue")
     scene_vos: list[Path] = []
     tts_chars = 0
@@ -1359,9 +2838,9 @@ def build_episode_flashloop(
     full_vo = ep_dir / "tts_full.mp3"
     if not full_vo.exists() and scene_vos:
         concat_audios(scene_vos, full_vo, gap_s=SCENE_GAP_S)
-    log("voice", f"done — {len(scene_vos)} scenes, {tts_chars} chars")
+    log("voice", f"done â€” {len(scene_vos)} scenes, {tts_chars} chars")
 
-    # ── 4. STITCH — normalize video segments (strip audio) ──
+    # â”€â”€ 4. STITCH â€” normalize video segments (strip audio) â”€â”€
     log("stitch", "assembling (video only, audio stripped)")
     segments: list[Path] = []
     for si in range(1, len(scenes) + 1):
@@ -1374,7 +2853,7 @@ def build_episode_flashloop(
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
                 "-vf", "scale=720:1280:force_original_aspect_ratio=decrease,"
                        "pad=720:1280:(ow-iw)/2:(oh-ih)/2",
-                "-an",  # STRIP audio — we use TTS instead
+                "-an",  # STRIP audio â€” we use TTS instead
                 str(seg_path),
             ], f"normalize seg {si}")
         if seg_path.exists():
@@ -1390,9 +2869,9 @@ def build_episode_flashloop(
             "-i", str(concat_file),
             "-c", "copy", str(stitched),
         ], "concat muted segments")
-    log("stitch", f"done — {len(segments)} clips")
+    log("stitch", f"done â€” {len(segments)} clips")
 
-    # ── 5. CAPTIONS — TikTok-style bouncing ASS from TTS audio ──
+    # â”€â”€ 5. CAPTIONS â€” TikTok-style bouncing ASS from TTS audio â”€â”€
     ass_path = ep_dir / "subs_tiktok.ass"
     subbed = ep_dir / "subbed.mp4"
     if not subbed.exists() and stitched.exists() and full_vo.exists():
@@ -1413,7 +2892,7 @@ def build_episode_flashloop(
         if stitched.exists():
             _shutil.copy(str(stitched), str(subbed))
 
-    # ── 6. SFX — shutter between cuts, riser before climax ──
+    # â”€â”€ 6. SFX â€” shutter between cuts, riser before climax â”€â”€
     sfx_vo = ep_dir / "vo_with_sfx.mp3"
     if not sfx_vo.exists() and full_vo.exists():
         log("sfx", "adding shutter + riser")
@@ -1426,27 +2905,29 @@ def build_episode_flashloop(
     elif not sfx_vo.exists() and full_vo.exists():
         _shutil.copy(str(full_vo), str(sfx_vo))
 
-    # ── 7. ASSEMBLY — mux video + TTS(+SFX) + music ──
+    # â”€â”€ 7. ASSEMBLY â€” mux video + TTS(+SFX) + music â”€â”€
     final_path = ep_dir / "final.mp4"
     audio_track = sfx_vo if sfx_vo.exists() else full_vo
     if not final_path.exists() and subbed.exists():
         log("assembly", "final mix: video + voice + music")
-        track = music_mod.pick_track(
-            config.get("music_track") or config.get("template_id"))
+        track = music_mod.pick_track_from_config(config)
         if track and audio_track.exists():
+            eff_vol = music_mod.resolve_music_volume(
+                config, subbed, audio_path=audio_track, default=music_volume,
+            )
             _run_ffmpeg([
                 "-i", str(subbed),          # 0: captioned video (no audio)
                 "-i", str(audio_track),     # 1: TTS dialogue + SFX
                 "-i", str(track),           # 2: music
                 "-filter_complex",
-                f"[2:a]volume={music_volume}[m];"
+                f"[2:a]volume={eff_vol}[m];"
                 f"[1:a][m]amix=inputs=2:duration=first:"
                 f"dropout_transition=2[a]",
                 "-map", "0:v", "-map", "[a]",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                 "-shortest", str(final_path),
             ], "final assembly: video + voice + music")
-            log("music", f"done — {track.name}")
+            log("music", f"done â€” {track.name}")
         elif audio_track.exists():
             _run_ffmpeg([
                 "-i", str(subbed),
@@ -1585,7 +3066,7 @@ def _ass_ts(seconds: float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Comic Grid Mode — 9-panel storyboard + Seedance 2.0 Fast animation
+# Comic Grid Mode â€” 9-panel storyboard + Seedance 2.0 Fast animation
 # ---------------------------------------------------------------------------
 
 def build_comic_grid_prompt(scenes: list[dict], characters_lookup) -> str:
@@ -1612,7 +3093,7 @@ def build_comic_grid_prompt(scenes: list[dict], characters_lookup) -> str:
         line = dialogue[0]["line"] if dialogue else ""
         scene_desc = sc.get("end_prompt", sc.get("start_prompt", ""))
         panel_descriptions.append(
-            f"Panel {i+1} ({pos}): {chars_str} — {scene_desc}"
+            f"Panel {i+1} ({pos}): {chars_str} â€” {scene_desc}"
             + (f' Saying: "{line}"' if line else "")
         )
     panels_text = "\n".join(panel_descriptions)
@@ -1778,7 +3259,7 @@ def build_episode_comic_grid(
         _check_cancel(cancel_flag)
         motion_prompt = build_comic_grid_motion_prompt(scenes)
         duration = 10 if len(scenes) <= 6 else 10
-        # Kling i2v needs start + end image — use same grid for both
+        # Kling i2v needs start + end image â€” use same grid for both
         kling_i2v(grid_path, grid_path, motion_prompt, video_path,
                   duration=duration, aspect="9:16")
         cost("replicate", "kling-v2.5-turbo-pro", duration, "seconds",
@@ -1856,9 +3337,9 @@ def _virality_preoptimize(scenes: list[dict], log: Callable) -> list[dict]:
     """Boost all scene prompts with virality-proven patterns BEFORE generation.
 
     Uses attention curve science:
-      - Scene 1 (hook): needs pattern interrupt in first 2s — fast dramatic motion
+      - Scene 1 (hook): needs pattern interrupt in first 2s â€” fast dramatic motion
       - Mid scenes: sustain via tension, slower cinematic movement
-      - Final scene: peak payoff — explosive or emotional climax
+      - Final scene: peak payoff â€” explosive or emotional climax
     """
     n = len(scenes)
     if n == 0:
@@ -1872,7 +3353,7 @@ def _virality_preoptimize(scenes: list[dict], log: Callable) -> list[dict]:
         end_prompt = sc.get("end_prompt", "")
 
         if i == 0:
-            # HOOK — first scene must grab in <2s
+            # HOOK â€” first scene must grab in <2s
             if not any(kw in motion.lower() for kw in ["zoom", "slam", "whip", "crash", "fast"]):
                 boost = random.choice(HOOK_MOTION_BOOSTS)
                 motion = f"{boost}, {motion}" if motion else boost
@@ -1881,17 +3362,17 @@ def _virality_preoptimize(scenes: list[dict], log: Callable) -> list[dict]:
             # Visual prompt: ensure dramatic framing
             if not any(kw in end_prompt.lower() for kw in ["close-up", "extreme", "dramatic"]):
                 end_prompt = f"{end_prompt}, dramatic close-up framing, intense expression"
-                log("virality-prep", f"  scene 1: visual boost → dramatic close-up")
+                log("virality-prep", f"  scene 1: visual boost â†’ dramatic close-up")
 
         elif i == n - 1:
-            # PEAK/CLIMAX — last scene needs payoff energy
+            # PEAK/CLIMAX â€” last scene needs payoff energy
             if not any(kw in motion.lower() for kw in ["zoom", "explosive", "crash", "dramatic", "fast"]):
                 boost = random.choice(PEAK_MOTION_BOOSTS)
                 motion = f"{boost}, {motion}" if motion else boost
                 log("virality-prep", f"  scene {i+1} (climax): +{boost}")
 
         else:
-            # MID — sustain attention with cinematic tension
+            # MID â€” sustain attention with cinematic tension
             if not any(kw in motion.lower() for kw in ["dolly", "arc", "creep", "reveal", "tracking"]):
                 boost = random.choice(MID_MOTION_BOOSTS)
                 motion = f"{boost}, {motion}" if motion else boost
@@ -1917,7 +3398,7 @@ def build_episode(config: dict, out_dir: Path,
                   cancel_flag: Callable[[], bool] | None = None,
                   characters_lookup: Callable[[int], dict] | None = None,
                   variants_per_clip: int = 1,
-                  music_volume: float = 0.18,
+                  music_volume: float = 0.20,
                   burn_subtitles: bool = True,
                   platforms: list[str] | None = None,
                   phone_farm_dropbox: str | None = None,
@@ -1932,7 +3413,7 @@ def build_episode(config: dict, out_dir: Path,
     ep_dir.mkdir(parents=True, exist_ok=True)
     scenes = config["scenes"]
 
-    # ----- 0. pre-gen virality optimization (free — boosts prompts before any API calls) -----
+    # ----- 0. pre-gen virality optimization (free â€” boosts prompts before any API calls) -----
     if virality_min_score > 0:
         log("virality-prep", "optimizing prompts for max engagement")
         scenes = _virality_preoptimize(scenes, log)
@@ -1947,7 +3428,7 @@ def build_episode(config: dict, out_dir: Path,
     #             GPT Image 2 generates end frame   (from start frame = prev end)
     #
     # Result: N scenes = N+1 GPT Image 2 calls (not 2N).
-    # Kling animates start→end for each scene, giving seamless visual continuity.
+    # Kling animates startâ†’end for each scene, giving seamless visual continuity.
     # Generation is sequential within this stage (each frame depends on prev),
     # but Kling clips can still be parallelised in stage 2.
     # ---------------------------------------------------------------------------
@@ -1992,9 +3473,17 @@ def build_episode(config: dict, out_dir: Path,
             )
             chatgpt_img_count += 1
 
+    default_image_source = _normalize_image_source(
+        config.get("image_source") or os.environ.get("SEEDANCE_SOURCE_IMAGE_SOURCE"),
+        default="replicate",
+    )
+    single_ref = _is_single_reference_talking_head(config)
+    if single_ref:
+        log("images", "single reference mode (talking head — skip end frames)")
     for i, sc in enumerate(scenes, 1):
         _check_cancel(cancel_flag)
-        src = sc.get("image_source", "replicate")
+        src = _normalize_image_source(sc.get("image_source"), default=default_image_source)
+        src = _effective_image_source(src, log=log)
         ref = _resolve_scene_ref(sc, ep_dir, i, characters_lookup)
         start_path = ep_dir / f"s{i:02d}_start.png"
         end_path   = ep_dir / f"s{i:02d}_end.png"
@@ -2027,7 +3516,10 @@ def build_episode(config: dict, out_dir: Path,
                            ref, start_path)
 
         # --- end frame: generated from the start frame for this scene ---
-        if not end_path.exists():
+        if single_ref:
+            if not end_path.exists() and start_path.exists():
+                _shutil.copy(str(start_path), str(end_path))
+        elif not end_path.exists():
             log("images", f"scene {i} end frame")
             _gen_image(src, sc.get("end_prompt", sc.get("start_prompt", "")),
                        ref, end_path, prior=str(start_path))
@@ -2047,7 +3539,7 @@ def build_episode(config: dict, out_dir: Path,
         cost("manual", "uploaded", manual_count, "images", 0.0)
     log("images", "done")
 
-    # ----- 2. VO first — duration drives clip length -----
+    # ----- 2. VO first â€” duration drives clip length -----
     # Generate all voiceovers before Kling so we can measure actual audio
     # duration and set Kling clip length to match.
     # Also builds a dialogue timeline for character-attributed subtitles.
@@ -2161,7 +3653,7 @@ def build_episode(config: dict, out_dir: Path,
 
         scene_vos.append(vo_p)
         scene_line_data.append(entries)
-        # Measure actual audio duration → set Kling clip length
+        # Measure actual audio duration â†’ set Kling clip length
         explicit_dur = sc.get("duration")
         if explicit_dur and str(explicit_dur) != "auto":
             kling_dur = _kling_duration(float(explicit_dur))
@@ -2194,7 +3686,7 @@ def build_episode(config: dict, out_dir: Path,
              total_chars * PRICE_ELEVENLABS_PER_CHAR)
     log("audio", "done")
 
-    # ----- 3. kling i2v — clip duration set per-scene from VO length -----
+    # ----- 3. kling i2v â€” clip duration set per-scene from VO length -----
     log("video", "running")
     _check_cancel(cancel_flag)
     final_clips: list[Path] = []
@@ -2232,7 +3724,7 @@ def build_episode(config: dict, out_dir: Path,
          total_secs * PRICE_KLING_PER_SEC)
     log("video", "done")
 
-    # ----- 3.5 lip sync (optional — applies mouth movement per scene) -----
+    # ----- 3.5 lip sync (optional â€” applies mouth movement per scene) -----
     if video_mode == "lipsync":
         log("lipsync", "running")
         _check_cancel(cancel_flag)
@@ -2256,7 +3748,7 @@ def build_episode(config: dict, out_dir: Path,
                 lip_clips.append(lip_out)
                 lip_count += 1
             except Exception as e:
-                log("lipsync", f"scene {i} failed: {e} — using original")
+                log("lipsync", f"scene {i} failed: {e} â€” using original")
                 lip_clips.append(scene_clip)
         final_clips = lip_clips
         if lip_count:
@@ -2285,14 +3777,17 @@ def build_episode(config: dict, out_dir: Path,
     current = base_video
 
     # ----- 5. music bed (optional) -----
-    track = music_mod.pick_track(config.get("template_id"))
+    track = music_mod.pick_track_from_config(config)
     if track:
         log("music", "running")
         _check_cancel(cancel_flag)
         with_music = ep_dir / "with_music.mp4"
         if not with_music.exists():
+            eff_vol = music_mod.resolve_music_volume(
+                config, current, audio_path=full_vo_norm, default=music_volume,
+            )
             music_mod.mix_music_under_vo(current, full_vo_norm, track,
-                                         with_music, music_volume=music_volume)
+                                         with_music, music_volume=eff_vol)
         current = with_music
         cost("music", track.name, 1, "track", 0.0)
         log("music", "done")
@@ -2328,7 +3823,7 @@ def build_episode(config: dict, out_dir: Path,
             final.write_bytes(current.read_bytes())
         current = final
 
-    # ----- 6.5 virality feedback loop (Higgsfield brain_activity — free) -----
+    # ----- 6.5 virality feedback loop (Higgsfield brain_activity â€” free) -----
     virality_pass = False
     for attempt in range(1, (virality_max_retries or 1) + 2):
         try:
@@ -2355,15 +3850,15 @@ def build_episode(config: dict, out_dir: Path,
             if attempt > virality_max_retries:
                 log("virality", (
                     f"BELOW THRESHOLD ({overall} < {virality_min_score}) "
-                    f"after {virality_max_retries} retries — publishing anyway"))
+                    f"after {virality_max_retries} retries â€” publishing anyway"))
                 break
 
-            log("virality", f"BELOW THRESHOLD ({overall} < {virality_min_score}) — analyzing scenes")
+            log("virality", f"BELOW THRESHOLD ({overall} < {virality_min_score}) â€” analyzing scenes")
             scene_fb = _analyze_virality_per_scene(virality, scene_durations, log)
 
             weak = [s for s in scene_fb if s["diagnosis"] == "weak" and s["suggestion"]]
             if not weak:
-                log("virality", "no actionable weak scenes found — accepting score")
+                log("virality", "no actionable weak scenes found â€” accepting score")
                 break
 
             for ws in weak:
@@ -2372,9 +3867,9 @@ def build_episode(config: dict, out_dir: Path,
                 new_prompt = _enhance_motion_prompt(old_prompt, ws["suggestion"])
                 if new_prompt != old_prompt:
                     scenes[si - 1]["motion_prompt"] = new_prompt
-                    log("virality", f"  scene {si}: prompt boosted → {new_prompt[:80]}")
+                    log("virality", f"  scene {si}: prompt boosted â†’ {new_prompt[:80]}")
                 _invalidate_scene_downstream(ep_dir, si)
-                log("virality", f"  scene {si}: invalidated — will regenerate")
+                log("virality", f"  scene {si}: invalidated â€” will regenerate")
 
             log("virality", "regenerating weak scenes")
             _check_cancel(cancel_flag)
@@ -2426,8 +3921,11 @@ def build_episode(config: dict, out_dir: Path,
             current = base_r
             if track:
                 wm = ep_dir / "with_music.mp4"
+                eff_vol = music_mod.resolve_music_volume(
+                    config, current, audio_path=full_vo_norm_r, default=music_volume,
+                )
                 music_mod.mix_music_under_vo(current, full_vo_norm_r, track,
-                                             wm, music_volume=music_volume)
+                                             wm, music_volume=eff_vol)
                 current = wm
 
             final_r = ep_dir / "final.mp4"
@@ -2447,7 +3945,7 @@ def build_episode(config: dict, out_dir: Path,
             else:
                 final_r.write_bytes(current.read_bytes())
             current = final_r
-            log("virality", f"rebuild complete — re-scoring")
+            log("virality", f"rebuild complete â€” re-scoring")
 
         except Exception as e:
             log("virality", f"error: {e}")
