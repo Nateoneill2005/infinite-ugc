@@ -1,4 +1,4 @@
-"""Drama Studio generation pipeline â€” full feature set.
+﻿"""Drama Studio generation pipeline â€” full feature set.
 
 Stages: images â†’ video â†’ vo (per-char voices) â†’ stitch â†’ music â†’ subtitles â†’ export
 
@@ -1945,6 +1945,34 @@ def concat_clips(clips: list[Path], out: Path, *, keep_audio: bool = False) -> P
     return out
 
 
+def normalize_portrait_video(
+    src: Path,
+    out: Path,
+    *,
+    width: int = 720,
+    height: int = 1280,
+    keep_audio: bool = True,
+) -> Path:
+    """Scale/pad to vertical 9:16 (UGC/TikTok)."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    vf = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    )
+    cmd = [
+        "-i", str(src),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+        "-vf", vf,
+    ]
+    if keep_audio:
+        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+    else:
+        cmd.append("-an")
+    cmd.append(str(out))
+    _run_ffmpeg(cmd, "normalize portrait")
+    return out
+
+
 def mux_audio_over_video(silent_video: Path, vo: Path, out: Path) -> Path:
     _run_ffmpeg(["-i", str(silent_video), "-i", str(vo),
                  "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
@@ -2148,6 +2176,11 @@ def _run_virality_scorer(video_path: Path, ep_dir: Path) -> dict | None:
         "distraction_risk": round(1.0 - summary["sustain_score"], 3) if summary.get("sustain_score") else None,
         "raw": data,
     }
+    try:
+        from virality_scoring.verdict import normalize_higgsfield_overall
+        scores["overall_score"] = normalize_higgsfield_overall(scores.get("overall_score"))
+    except ImportError:
+        pass
     report_path.write_text(_json.dumps(scores, indent=2), encoding="utf-8")
     return scores
 
@@ -3411,6 +3444,10 @@ def build_episode(config: dict, out_dir: Path,
     """Run the full pipeline. Returns path to the final mp4 (pre-platform export)."""
     ep_dir = out_dir / config.get("slug", "episode")
     ep_dir.mkdir(parents=True, exist_ok=True)
+    if config.get("clone_voice_id") and not config.get("voice_id"):
+        config["voice_id"] = config["clone_voice_id"]
+    if config.get("seedance_style_id") and not config.get("ugc_plan"):
+        config.setdefault("ugc_plan", {})["seedance_style_id"] = config["seedance_style_id"]
     scenes = config["scenes"]
 
     # ----- 0. pre-gen virality optimization (free â€” boosts prompts before any API calls) -----

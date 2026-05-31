@@ -7,6 +7,7 @@ Then open http://localhost:5055
 from __future__ import annotations
 
 import os
+import subprocess
 from typing import Any
 import threading
 import uuid as _uuid
@@ -106,7 +107,7 @@ def _persist_episode_output(eid: int, out_path: Path | str) -> str:
             storage_key = f"episodes/{eid}/{p.name}"
             public = st.upload_local_file(st.BUCKET_OUTPUT, p, storage_key)
             if st.is_http_url(public):
-                cfg = (db.get_episode(eid) or {}).get("config") or {}
+                cfg = (db.get_episode_unscoped(eid) or {}).get("config") or {}
                 if not isinstance(cfg, dict):
                     cfg = {}
                 cfg["storage_output_url"] = public
@@ -118,6 +119,21 @@ def _persist_episode_output(eid: int, out_path: Path | str) -> str:
             eid, str(exc)[:300],
         )
     return stored
+
+
+def _resolve_avatar_filepath(filename: str) -> Path | None:
+    """Resolve user/upload avatar or built-in library image path."""
+    safe = Path(filename).name
+    if safe != filename or ".." in filename:
+        return None
+    root_path = AVATARS_DIR / safe
+    if root_path.is_file():
+        return root_path
+    try:
+        import builtin_actors as _ba
+        return _ba.resolve_builtin_avatar_path(safe)
+    except Exception:
+        return None
 
 
 def _save_avatar_file(filename: str, data: bytes, content_type: str) -> dict:
@@ -189,6 +205,80 @@ if not auth.is_production():
 
 # ── Health check ────────────────────────────────────────────────
 
+from broll_proxy import BROLL_SERVER_URL, proxy_broll_api, proxy_broll_storage
+from broll_formats import get_text_overlay_job, start_text_overlay_job
+
+
+@app.post("/api/broll/text-overlay/run")
+@require_auth
+def api_broll_text_overlay_run():
+    """Burn caption text onto an uploaded clip (in-app FFmpeg, no Node broll server)."""
+    video = request.files.get("video")
+    text = (request.form.get("text") or "").strip()
+    position = (request.form.get("position") or "bottom").strip()
+    if not video or not text:
+        return jsonify({"error": "video and text are required"}), 400
+    if position not in {"top", "center", "bottom"}:
+        position = "bottom"
+
+    work_root = Path(__file__).parent / "data" / "output" / "broll_text_overlay"
+    work_root.mkdir(parents=True, exist_ok=True)
+    upload_dir = work_root / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    suffix = Path(video.filename or "clip.mp4").suffix or ".mp4"
+    upload_path = upload_dir / f"{_uuid.uuid4().hex}{suffix}"
+    video.save(str(upload_path))
+
+    job_id = start_text_overlay_job(
+        upload_path=upload_path,
+        work_dir=work_root,
+        text=text,
+        position=position,
+    )
+    return jsonify({"jobId": job_id, "status": "queued"})
+
+
+@app.get("/api/broll/text-overlay/<job_id>/status")
+@require_auth
+def api_broll_text_overlay_status(job_id: str):
+    job = get_text_overlay_job(job_id)
+    if not job:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({
+        "id": job["id"],
+        "status": job["status"],
+        "progress": job.get("progress") or {"phase": job["status"]},
+        "createdAt": int(job["createdAt"] * 1000),
+        "startedAt": int(job["startedAt"] * 1000) if job.get("startedAt") else None,
+        "finishedAt": int(job["finishedAt"] * 1000) if job.get("finishedAt") else None,
+        "error": job.get("error"),
+    })
+
+
+@app.get("/api/broll/text-overlay/<job_id>/download")
+@require_auth
+def api_broll_text_overlay_download(job_id: str):
+    job = get_text_overlay_job(job_id)
+    if not job or job.get("status") != "done" or not job.get("outputPath"):
+        return jsonify({"error": "not ready"}), 404
+    out = Path(job["outputPath"])
+    if not out.is_file():
+        return jsonify({"error": "file missing"}), 404
+    return send_file(str(out), mimetype="video/mp4", as_attachment=False, download_name=f"text-overlay-{job_id}.mp4")
+
+
+@app.route("/broll-api", defaults={"subpath": ""}, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+@app.route("/broll-api/<path:subpath>", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def broll_api_proxy(subpath: str = ""):
+    return proxy_broll_api(subpath)
+
+
+@app.route("/broll-storage", defaults={"subpath": ""}, methods=["GET", "HEAD", "OPTIONS"])
+@app.route("/broll-storage/<path:subpath>", methods=["GET", "HEAD", "OPTIONS"])
+def broll_storage_proxy(subpath: str = ""):
+    return proxy_broll_storage(subpath)
+
+
 @app.get("/api/health")
 def api_health():
     import shutil
@@ -208,6 +298,11 @@ def api_health():
         storage_ok = st.use_supabase()
     except Exception:
         storage_ok = False
+    try:
+        from instagram_scraper import ig_download_status
+        ig_status = ig_download_status()
+    except Exception:
+        ig_status = {"proxy_configured": False, "cookies_configured": False}
     status = "ok" if db_status.get("ok") else "degraded"
     payload = {
         "status": status,
@@ -234,6 +329,7 @@ def api_health():
             "clone_reel": bool(os.environ.get("GEMINI_API_KEY")) and seedance_skill,
             "seedance_skill": seedance_skill,
         },
+        "instagram_download": ig_status,
         "deployment": {
             "port": int(os.environ.get("PORT", 5055)),
             "app_url": os.environ.get("APP_URL", "http://localhost:5173"),
@@ -243,9 +339,24 @@ def api_health():
     return jsonify(payload), code
 
 
-@app.errorhandler(500)
-def _handle_internal_error(err):
+@app.errorhandler(Exception)
+def _handle_unhandled_exception(err):
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(err, HTTPException) and err.code != 500:
+        return err
     logger.exception("unhandled_error path=%s", request.path)
+    try:
+        g._telegram_alerted_500 = True
+        from alert_service import alert_unhandled_exception
+        alert_unhandled_exception(
+            path=request.path,
+            method=request.method,
+            user_id=getattr(g, "user_id", 0),
+            exc=err if not isinstance(err, HTTPException) else err,
+        )
+    except Exception:
+        pass
     return jsonify({"error": "Internal server error"}), 500
 
 
@@ -267,14 +378,23 @@ _AUTH_SKIP = frozenset({
     "/api/auth/register", "/api/auth/login",
     "/api/auth/refresh", "/api/auth/logout",
     "/api/auth/google",
+    "/api/auth/verify-signup-pin",
     "/api/auth/forgot-password", "/api/auth/reset-password",
     "/api/auth/dev-session",
     "/api/legal/config",
     "/api/billing/webhook",
     "/api/health",
     "/api/admin/growth/login",
+    "/api/avatars/builtin",
 })
-_INTERNAL_SECRET = secrets.token_hex(32)
+_INTERNAL_SECRET = (os.environ.get("INTERNAL_SECRET") or "").strip()
+if not _INTERNAL_SECRET:
+    if auth.is_production():
+        raise RuntimeError(
+            "FATAL: INTERNAL_SECRET env var is required in production for "
+            "server-to-server calls."
+        )
+    _INTERNAL_SECRET = secrets.token_hex(32)
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -282,6 +402,23 @@ def _env_flag(name: str, default: bool = False) -> bool:
     if not raw:
         return default
     return raw in {"1", "true", "yes", "on"}
+
+
+def _resolve_humanize_flag(*sources: dict | None) -> bool | None:
+    """Per-request humanize override from body/query/payload. None = use env default."""
+    for source in sources:
+        if not isinstance(source, dict) or "humanize" not in source:
+            continue
+        val = source.get("humanize")
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            s = val.strip().lower()
+            if s in {"1", "true", "yes", "on"}:
+                return True
+            if s in {"0", "false", "no", "off"}:
+                return False
+    return None
 
 
 def _meta_curl_cffi_available() -> bool:
@@ -299,6 +436,8 @@ LEGAL_TERMS_VERSION = os.environ.get("LEGAL_TERMS_VERSION", "2026-05-22")
 LEGAL_PRIVACY_VERSION = os.environ.get("LEGAL_PRIVACY_VERSION", "2026-05-22")
 LEGAL_REFUND_VERSION = os.environ.get("LEGAL_REFUND_VERSION", "2026-05-22")
 LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP = _env_flag("LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP", False)
+# Empty SIGNUP_PIN disables the gate; unset defaults to 2026 for closed beta signups.
+SIGNUP_PIN = (os.environ.get("SIGNUP_PIN", "2026") or "").strip()
 
 VIRAL_FEED_URL = os.environ.get(
     "VIRAL_FEED_URL", "https://viral-content-finder.vercel.app/api/feed"
@@ -306,6 +445,17 @@ VIRAL_FEED_URL = os.environ.get(
 VIRAL_FEED_ENABLED = _env_flag("VIRAL_FEED_ENABLED", False)
 INSTAGRAM_SCRAPER_ENABLED = _env_flag("INSTAGRAM_SCRAPER_ENABLED", True)
 META_AD_LIBRARY_ENABLED = _env_flag("META_AD_LIBRARY_ENABLED", True)
+
+
+def _default_tiktok_scraper_enabled() -> bool:
+    try:
+        from tiktok_sounds import tiktok_configured
+        return tiktok_configured()
+    except Exception:
+        return False
+
+
+TIKTOK_SCRAPER_ENABLED = _env_flag("TIKTOK_SCRAPER_ENABLED", _default_tiktok_scraper_enabled())
 
 
 def _legal_config() -> dict:
@@ -318,7 +468,21 @@ def _legal_config() -> dict:
         "refund_version": LEGAL_REFUND_VERSION,
         "require_no_refund_ack_signup": LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP,
         "require_no_refund_ack_checkout": True,
+        "signup_pin_required": bool(SIGNUP_PIN),
     }
+
+
+def _signup_pin_from_body(body: dict) -> str:
+    return (body.get("signup_pin") or body.get("pin") or "").strip()
+
+
+def _validate_signup_pin(body: dict) -> str | None:
+    if not SIGNUP_PIN:
+        return None
+    pin = _signup_pin_from_body(body)
+    if not pin or not secrets.compare_digest(pin, SIGNUP_PIN):
+        return "Invalid access PIN"
+    return None
 
 
 def _request_meta() -> dict:
@@ -454,6 +618,14 @@ def _require_auth_global():
             return None
         return jsonify({"error": "Method not allowed"}), 405
     if not path.startswith("/api/") or path in _AUTH_SKIP:
+        # B-roll proxy routes require the same JWT as /api/
+        if not (
+            path.startswith("/broll-api")
+            or path.startswith("/broll-storage")
+        ):
+            return None
+    # Built-in actor thumbnails are a public read-only catalog (Pinterest-curated seed library).
+    if path.startswith("/api/avatars/img/bi_"):
         return None
     # Growth post-claims admin (password gate, separate from user JWT)
     _growth_admin_paths = (
@@ -521,19 +693,16 @@ def require_role(min_role: str):
     return decorator
 
 
-ADMIN_EMAILS = set(
-    e.strip() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()
-)
-
-
 def _is_superadmin() -> bool:
     """Check if current user is a platform super-admin."""
-    with db.conn() as c:
-        user = c.execute("SELECT email FROM users WHERE id=?",
-                         (g.user_id,)).fetchone()
-        if not user:
-            return False
-        return user["email"] in ADMIN_EMAILS
+    import admin_control as _ac
+    email = getattr(g, "user_email", "")
+    if not email:
+        with db.conn() as c:
+            user = c.execute("SELECT email FROM users WHERE id=?",
+                             (g.user_id,)).fetchone()
+            email = user["email"] if user else ""
+    return _ac.is_superadmin(g.user_id, email)
 
 
 def require_superadmin(f):
@@ -545,6 +714,20 @@ def require_superadmin(f):
             return jsonify({"error": "Super-admin access required"}), 403
         return f(*args, **kwargs)
     return wrapper
+
+
+def _maintenance_blocks_request() -> tuple[bool, str]:
+    """Return (blocked, message) when platform maintenance is on (non-admins)."""
+    if _is_superadmin():
+        return False, ""
+    try:
+        import admin_control as _ac
+        m = _ac.get_maintenance_mode()
+        if m.get("enabled"):
+            return True, m.get("message") or "Platform maintenance in progress."
+    except Exception:
+        pass
+    return False, ""
 
 
 def _growth_admin_token_valid() -> bool:
@@ -582,6 +765,17 @@ def api_legal_config():
     return jsonify(_legal_config())
 
 
+@app.post("/api/auth/verify-signup-pin")
+@limiter.limit("10/minute")
+def api_verify_signup_pin():
+    if not SIGNUP_PIN:
+        return jsonify({"ok": True})
+    body = request.get_json(force=True, silent=True) or {}
+    if _validate_signup_pin(body):
+        return jsonify({"error": "Invalid access PIN", "code": "signup_pin_required"}), 403
+    return jsonify({"ok": True})
+
+
 @app.post("/api/auth/register")
 @limiter.limit("5/minute")
 def api_auth_register():
@@ -590,6 +784,9 @@ def api_auth_register():
     password = body.get("password") or ""
     name = (body.get("name") or "").strip()
     consent = _extract_consent(body)
+    pin_err = _validate_signup_pin(body)
+    if pin_err:
+        return {"error": pin_err, "code": "signup_pin_required"}, 403
     if not email or not password:
         return {"error": "Email and password required"}, 400
     if len(password) < 8:
@@ -742,6 +939,9 @@ def api_auth_google():
 
     user = db.get_user_by_email(email)
     if not user:
+        pin_err = _validate_signup_pin(body)
+        if pin_err:
+            return {"error": pin_err, "code": "signup_pin_required"}, 403
         consent_err = _validate_consent_payload(
             consent, require_no_refund=LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP)
         if consent_err:
@@ -847,7 +1047,20 @@ def api_billing_usage():
     usage = {}
     for resource in ["episodes", "creatives", "ai_cost", "team_members", "clients"]:
         usage[resource] = _billing.check_usage(g.user_id, resource)
-    return jsonify({"plan": plan, "limits": limits, "usage": usage})
+    credits = db.get_credits(g.user_id)
+    return jsonify({
+        "plan": plan,
+        "limits": limits,
+        "usage": usage,
+        "credits": {
+            "total": int(credits.get("credits_total") or 0),
+            "used": int(credits.get("credits_used") or 0),
+            "remaining": int(credits.get("credits_remaining") or 0),
+            "top_up": int(credits.get("top_up_credits") or 0),
+        },
+        "has_free_access": _billing.has_free_access(g.user_id),
+        "requires_paid_subscription": _billing.requires_paid_subscription(g.user_id),
+    })
 
 
 @app.post("/api/billing/checkout")
@@ -856,7 +1069,7 @@ def api_billing_checkout():
     body = request.get_json(force=True, silent=True) or {}
     plan = body.get("plan", "starter")
     consent = _extract_consent(body)
-    if plan not in _billing.PLANS or plan == "free":
+    if plan not in _billing.PAID_PLANS:
         return {"error": "Invalid plan"}, 400
     consent_err = _validate_consent_payload(consent, require_no_refund=True)
     if consent_err:
@@ -903,6 +1116,11 @@ def api_billing_webhook():
         return jsonify(result)
     except Exception as e:
         logger.error(f"Stripe webhook error: {e}")
+        try:
+            from alert_service import alert_stripe_webhook_failure
+            alert_stripe_webhook_failure(error=str(e), exc=e)
+        except Exception:
+            pass
         return {"error": str(e)}, 400
 
 
@@ -944,6 +1162,8 @@ def _parse_social_refund_submit() -> tuple[dict | None, int]:
         billing_period = (
             request.form.get("billing_period") or _growth.current_billing_period()
         ).strip()
+        promotes_raw = request.form.get("promotes_infinite_ugc")
+        promotion_notes = (request.form.get("promotion_notes") or "").strip()
         shot = request.files.get("screenshot")
         if shot and shot.filename:
             saved = _save_growth_screenshot(shot, g.user_id)
@@ -959,9 +1179,17 @@ def _parse_social_refund_submit() -> tuple[dict | None, int]:
         claimed_views = int(body.get("claimed_views") or 0)
         screenshot_url = (body.get("screenshot_url") or "").strip()
         billing_period = (body.get("billing_period") or _growth.current_billing_period()).strip()
+        promotes_raw = body.get("promotes_infinite_ugc")
+        promotion_notes = (body.get("promotion_notes") or "").strip()
+
+    promotes = promotes_raw in (True, 1, "1", "true", "True", "on", "yes")
 
     if platform not in ("instagram", "tiktok"):
         return {"error": "platform must be instagram or tiktok"}, 400
+    if not promotes:
+        return {
+            "error": "You must confirm the post promotes Infinite UGC (infiniteugc.io / @infiniteugc)",
+        }, 400
     if not post_url or not post_url.startswith("http"):
         return {"error": "Valid post_url required"}, 400
     if claimed_views < 1:
@@ -975,6 +1203,8 @@ def _parse_social_refund_submit() -> tuple[dict | None, int]:
         "claimed_views": claimed_views,
         "billing_period": billing_period,
         "screenshot_url": screenshot_url,
+        "promotes_infinite_ugc": 1,
+        "promotion_notes": promotion_notes,
     }, 0
 
 
@@ -986,7 +1216,8 @@ def api_growth_referral():
     return jsonify({
         "code": code,
         "link": _growth.referral_link(code),
-        "bonus_credits": _growth.REFERRAL_BONUS_CREDITS,
+        "bonus_credits": _growth.PAID_REFERRAL_BONUS_CREDITS,
+        "signup_bonus_credits": _growth.REFERRAL_SIGNUP_BONUS_CREDITS,
         **stats,
     })
 
@@ -1040,6 +1271,8 @@ def api_growth_social_refund_submit():
         fields["claimed_views"],
         fields["billing_period"],
         fields["screenshot_url"],
+        promotes_infinite_ugc=fields.get("promotes_infinite_ugc", 1),
+        promotion_notes=fields.get("promotion_notes", ""),
     )
     return jsonify(db.get_social_refund_submission(sid)), 201
 
@@ -1123,7 +1356,7 @@ _PLAN_ENFORCED_PATHS = {
 
 @app.before_request
 def _enforce_plan_limits():
-    """Block resource creation when over plan quota."""
+    """Block resource creation when over plan quota or without paid access."""
     if request.method != "POST":
         return None
     if not hasattr(g, "user_id") or not g.user_id:
@@ -1131,6 +1364,16 @@ def _enforce_plan_limits():
     path = request.path
     for prefix, resource in _PLAN_ENFORCED_PATHS.items():
         if path == prefix or path.startswith(prefix + "/generate"):
+            if _billing.requires_paid_subscription(g.user_id):
+                return jsonify({
+                    "error": (
+                        "Active paid subscription required. "
+                        "Upgrade in Settings → Billing."
+                    ),
+                    "upgrade_required": True,
+                }), 402
+            if _billing.has_free_access(g.user_id):
+                continue
             allowed, msg = _billing.enforce_limit(g.user_id, resource)
             if not allowed:
                 return jsonify({"error": msg, "upgrade_required": True}), 402
@@ -1551,18 +1794,93 @@ def api_clone_asset_file(cid, aid):
 
 # ---------- episodes ----------
 
+def _episode_playback_url(ep: dict | None, *, probe_remote: bool = True) -> str | None:
+    """Best URL for browser playback (Supabase, Atlas CDN, or API proxy).
+
+    probe_remote=False skips per-URL HEAD checks (use on list endpoints).
+    """
+    if not ep:
+        return None
+    op = (ep.get("output_path") or "").strip()
+    if op.startswith("http://") or op.startswith("https://"):
+        return op
+    cfg = ep.get("config") or {}
+    storage_url = (cfg.get("storage_output_url") or "").strip()
+    if storage_url.startswith("http"):
+        return storage_url
+    remote = _episode_remote_output_url(ep)
+    if remote:
+        return remote
+    eid = int(ep.get("id") or 0)
+    if eid <= 0:
+        return None
+    try:
+        import storage as st
+        urls = st.episode_output_candidate_urls(eid)
+        if not urls:
+            return None
+        if not probe_remote:
+            return urls[0]
+        for url in urls:
+            try:
+                r = _requests.head(url, timeout=8, allow_redirects=True)
+                if r.status_code == 200:
+                    return url
+            except Exception:
+                continue
+        return urls[0]
+    except Exception:
+        return None
+
+
+def _enrich_episode(ep: dict, *, probe_playback: bool = True) -> dict:
+    out = dict(ep)
+    playback = _episode_playback_url(ep, probe_remote=probe_playback)
+    if playback:
+        out["playback_url"] = playback
+    return out
+
+
 @app.get("/api/episodes")
 def api_list_episodes():
-    return jsonify(db.list_episodes())
+    try:
+        eps = db.list_episodes()
+    except Exception as exc:
+        logger.exception("list_episodes.failed")
+        return jsonify({"error": "failed to load episodes", "detail": str(exc)[:300]}), 500
+    enriched = []
+    for ep in eps:
+        try:
+            enriched.append(_enrich_episode(ep, probe_playback=False))
+        except Exception:
+            enriched.append(ep)
+    return jsonify(enriched)
+
+
+def _get_episode_for_request(eid: int) -> dict | None:
+    """Tenant-scoped episode; claims user_id=0 orphans from SSE worker builds."""
+    ep = db.get_episode(eid)
+    if ep:
+        return ep
+    uid = getattr(g, "user_id", 0) or 0
+    if uid:
+        claimed = db.claim_orphan_episode(eid, int(uid))
+        if claimed:
+            logger.info(
+                "episode.claimed_orphan episode_id=%s user_id=%s",
+                eid, uid,
+            )
+        return claimed
+    return None
 
 
 @app.get("/api/episodes/<int:eid>")
 def api_get_episode(eid):
-    ep = db.get_episode(eid)
+    ep = _get_episode_for_request(eid)
     if not ep:
         return {"error": "not found"}, 404
     ep["jobs"] = db.episode_jobs(eid)
-    return jsonify(ep)
+    return jsonify(_enrich_episode(ep))
 
 
 @app.post("/api/episodes")
@@ -1576,6 +1894,9 @@ def api_create_episode():
 
 @app.put("/api/episodes/<int:eid>")
 def api_update_episode(eid):
+    ep = db.get_episode(eid)
+    if not ep:
+        return {"error": "not found"}, 404
     body = request.get_json(force=True, silent=True) or {}
     fields = {}
     if "title" in body:
@@ -1584,7 +1905,10 @@ def api_update_episode(eid):
         fields["config"] = body["config"]
     if "series_id" in body:
         fields["series_id"] = body["series_id"]
-    db.update_episode(eid, **fields)
+    if not fields:
+        return {"ok": True}
+    if not db.update_episode(eid, **fields):
+        return {"error": "not found"}, 404
     return {"ok": True}
 
 
@@ -1636,6 +1960,10 @@ def api_generate_episode(eid):
     if not ep:
         return {"error": "not found"}, 404
 
+    blocked, maint_msg = _maintenance_blocks_request()
+    if blocked:
+        return jsonify({"error": maint_msg, "maintenance": True}), 503
+
     body = request.get_json(force=True, silent=True) or {}
     ugc_ctx = {"client_id": (ep.get("config") or {}).get("client_id") or body.get("client_id")}
     autonomy_mode = _get_autonomy_mode(ugc_ctx)
@@ -1651,13 +1979,13 @@ def api_generate_episode(eid):
         },
     )
 
-    ok, msg, code = _preflight_generation()
+    ok, msg, code, extra = _preflight_generation()
     if not ok:
         logger.warning(
             "episode.generate.preflight_denied",
             extra={"episode_id": eid, "gate": "preflight", "error": msg},
         )
-        return jsonify({"error": msg}), code
+        return jsonify({"error": msg, **extra}), code
 
     allowed, msg, code = _gate_auto_generate(
         ep, autonomy_mode, force_generate=force_generate,
@@ -1897,6 +2225,7 @@ def api_generate_episode(eid):
                     )
                     return
                 db.update_episode(eid, status="done", output_path=_persist_episode_output(eid, final))
+                _persist_higgsfield_from_report(eid, final)
                 logger.info(
                     "episode.status",
                     extra={
@@ -2178,7 +2507,52 @@ def api_admin_stats():
 @app.get("/api/admin/users")
 @require_superadmin
 def api_admin_list_users():
-    return jsonify(db.admin_list_users())
+    min_spend = request.args.get("min_spend", type=float)
+    sort = (request.args.get("sort") or "created").strip()
+    if sort not in ("created", "spend_lifetime", "spend_month"):
+        sort = "created"
+    return jsonify(
+        db.admin_list_users(min_lifetime_spend=min_spend, sort=sort)
+    )
+
+
+@app.get("/api/admin/sales-alerts")
+@require_superadmin
+def api_admin_sales_alerts():
+    limit = request.args.get("limit", default=50, type=int)
+    return jsonify(db.admin_list_sales_alerts(limit=limit))
+
+
+@app.post("/api/admin/test-telegram-alert")
+@require_superadmin
+def api_admin_test_telegram_alert():
+    """Send a test admin error alert (verifies TELEGRAM_* env on server)."""
+    from alert_service import alerts_configured, send_admin_alert
+
+    body = request.get_json(force=True, silent=True) or {}
+    message = (body.get("message") or "Test alert from Drama Studio admin.").strip()
+    if not alerts_configured():
+        return jsonify({
+            "ok": False,
+            "configured": False,
+            "error": (
+                "Telegram admin alerts not configured. Set TELEGRAM_BOT_TOKEN, "
+                "TELEGRAM_ALERT_CHAT_ID (or TELEGRAM_CHAT_ID), and TELEGRAM_ALERTS_ENABLED=1."
+            ),
+        }), 503
+    sent = send_admin_alert(
+        "Admin test alert",
+        message,
+        level="info",
+        context={
+            "event": "admin.test_alert",
+            "user_id": getattr(g, "user_id", 0),
+            "endpoint": request.path,
+        },
+        skip_dedup=True,
+        async_send=False,
+    )
+    return jsonify({"ok": sent, "configured": True, "sent": sent})
 
 
 @app.get("/api/admin/users/<int:uid>")
@@ -2195,7 +2569,20 @@ def api_admin_get_user(uid):
 def api_admin_update_user(uid):
     body = request.get_json(force=True, silent=True) or {}
     db.admin_update_user(uid, **body)
+    if "plan" in body:
+        _billing.sync_user_plan(uid, body["plan"])
     _audit("admin_update_user", "user", uid, body)
+    return jsonify(db.admin_get_user(uid))
+
+
+@app.post("/api/admin/users/<int:uid>/grant-vip")
+@require_superadmin
+def api_admin_grant_vip(uid):
+    u = db.admin_get_user(uid)
+    if not u:
+        return {"error": "not found"}, 404
+    _billing.sync_user_plan(uid, "vip")
+    _audit("grant_vip", "user", uid)
     return jsonify(db.admin_get_user(uid))
 
 
@@ -2261,7 +2648,8 @@ def api_admin_health():
             "stripe": bool(os.environ.get("STRIPE_SECRET_KEY")),
             "resend": bool(os.environ.get("RESEND_API_KEY")),
             "sentry": bool(os.environ.get("SENTRY_DSN")),
-            "admin_emails": bool(ADMIN_EMAILS),
+            "admin_emails": bool(os.environ.get("ADMIN_EMAILS", "").strip()),
+            "admin_email_domains": bool(os.environ.get("ADMIN_EMAIL_DOMAINS", "").strip()),
         },
     })
 
@@ -2339,6 +2727,17 @@ def api_admin_send_invoice(invoice_id):
         pass
     _audit("admin_invoice_sent", "invoice", metadata={"invoice_id": invoice_id})
     return jsonify({"ok": True, "invoice": inv})
+
+
+import admin_routes as _admin_routes_mod
+
+_admin_routes_mod.register_admin_routes(
+    app,
+    require_superadmin=require_superadmin,
+    require_auth=auth.require_auth,
+    _audit=_audit,
+    _is_superadmin=_is_superadmin,
+)
 
 
 # ── Notifications (Telegram / Discord / Slack) ─────────────────
@@ -2466,6 +2865,7 @@ def _fire_webhooks(event: str, payload: dict) -> None:
         return
 
     def _send(hook):
+        import admin_control as _ac
         body = _json.dumps({"event": event, "data": payload, "timestamp": int(_time.time())})
         sig = hmac.new(hook["secret"].encode(), body.encode(), hashlib.sha256).hexdigest()
         try:
@@ -2476,8 +2876,14 @@ def _fire_webhooks(event: str, payload: dict) -> None:
                 timeout=10,
             )
             db.mark_webhook_triggered(hook["id"], resp.status_code)
-        except Exception:
+            _ac.log_webhook_delivery(
+                hook["id"], user_id, event, resp.status_code, True, payload=payload,
+            )
+        except Exception as exc:
             db.mark_webhook_triggered(hook["id"], 0)
+            _ac.log_webhook_delivery(
+                hook["id"], user_id, event, 0, False, str(exc), payload=payload,
+            )
 
     for h in hooks:
         threading.Thread(target=_send, args=(h,), daemon=True).start()
@@ -2746,9 +3152,9 @@ def api_workflow_run(wid):
     db.increment_workflow_usage(wid)
     ep = db.get_episode(eid)
     if auto_generate:
-        ok, msg, code = _preflight_generation()
+        ok, msg, code, extra = _preflight_generation()
         if not ok:
-            return jsonify({"error": msg, "episode_id": eid}), code
+            return jsonify({"error": msg, "episode_id": eid, **extra}), code
         allowed, msg, code = _gate_auto_generate(
             ep, autonomy_mode, force_generate=force_generate,
         )
@@ -2855,50 +3261,8 @@ def api_run_pipeline(pid):
     if not p:
         return {"error": "pipeline not found"}, 404
     graph = p["graph"]
-    run_id = db.create_pipeline_run(pid)
-    uid = g.user_id
-
-    def _generate():
-        import pipeline_engine
-        from auth import _user_ctx
-
-        _user_ctx.user_id = uid
-
-        progress_queue = []
-
-        def on_progress(prog):
-            progress_queue.append(prog)
-
-        def _run():
-            try:
-                pipeline_engine.execute_pipeline(
-                    run_id=run_id, graph=graph,
-                    on_progress=on_progress,
-                )
-            except Exception:
-                pass
-
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
-
-        yield f"data: {_json.dumps({'run_id': run_id, 'status': 'started'})}\n\n"
-
-        import time as _t
-        while t.is_alive() or progress_queue:
-            while progress_queue:
-                prog = progress_queue.pop(0)
-                yield f"data: {_json.dumps(prog)}\n\n"
-            if t.is_alive():
-                _t.sleep(0.5)
-
-        run = db.get_pipeline_run(run_id)
-        yield f"data: {_json.dumps({'run_id': run_id, 'status': run['status'] if run else 'unknown', 'done': True})}\n\n"
-
-    return app.response_class(
-        _generate(),
-        mimetype="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    body = request.get_json(force=True, silent=True) or {}
+    return _pipeline_run_sse(graph, pipeline_id=pid, run_opts=body)
 
 
 @app.post("/api/pipelines/run_adhoc")
@@ -2911,13 +3275,42 @@ def api_run_pipeline_adhoc():
 
     name = (body.get("name") or "Ad-hoc Pipeline").strip()
     pid = db.create_pipeline(name=name, graph=graph, description="Ad-hoc run")
-    run_id = db.create_pipeline_run(pid)
+    return _pipeline_run_sse(graph, pipeline_id=pid, run_opts=body, adhoc=True)
+
+
+@app.post("/api/pipelines/validate")
+def api_validate_pipeline():
+    """Validate graph + return cost/time estimate before running."""
+    import pipeline_engine
+    body = request.get_json(force=True, silent=True) or {}
+    graph = body.get("graph") or {}
+    validation = pipeline_engine.validate_graph(graph)
+    estimate = pipeline_engine.estimate_graph(graph)
+    return jsonify({**validation, "estimate": estimate})
+
+
+@app.post("/api/pipeline_runs/<int:rid>/cancel")
+def api_cancel_pipeline_run(rid):
+    import pipeline_engine
+    if pipeline_engine.cancel_pipeline_run(rid):
+        return jsonify({"ok": True, "run_id": rid, "status": "cancelled"})
+    return {"error": "run not found or not cancellable"}, 404
+
+
+def _pipeline_run_sse(graph, pipeline_id: int, run_opts: dict | None = None, adhoc: bool = False):
+    """Shared SSE runner for saved + ad-hoc pipeline execution."""
+    run_opts = run_opts or {}
+    run_id = db.create_pipeline_run(pipeline_id)
     uid = g.user_id
+    cached_outputs = run_opts.get("cached_outputs")
+    run_from_node = run_opts.get("run_from_node")
 
     def _generate():
         import pipeline_engine
         from auth import _user_ctx
+
         _user_ctx.user_id = uid
+        pipeline_engine.register_run_cancel(run_id)
 
         progress_queue = []
 
@@ -2927,8 +3320,12 @@ def api_run_pipeline_adhoc():
         def _run():
             try:
                 pipeline_engine.execute_pipeline(
-                    run_id=run_id, graph=graph,
+                    run_id=run_id,
+                    graph=graph,
                     on_progress=on_progress,
+                    cancel_flag=pipeline_engine.cancel_flag_for(run_id),
+                    cached_outputs=cached_outputs,
+                    run_from_node=run_from_node,
                 )
             except Exception:
                 pass
@@ -2936,7 +3333,10 @@ def api_run_pipeline_adhoc():
         t = threading.Thread(target=_run, daemon=True)
         t.start()
 
-        yield f"data: {_json.dumps({'run_id': run_id, 'pipeline_id': pid, 'status': 'started'})}\n\n"
+        start_payload = {"run_id": run_id, "status": "started"}
+        if adhoc:
+            start_payload["pipeline_id"] = pipeline_id
+        yield f"data: {_json.dumps(start_payload)}\n\n"
 
         import time as _t
         while t.is_alive() or progress_queue:
@@ -2962,6 +3362,34 @@ def api_get_pipeline_run(rid):
     if not run:
         return {"error": "not found"}, 404
     return jsonify(run)
+
+
+@app.get("/api/pipeline_runs/<int:rid>/media/<path:subpath>")
+def api_pipeline_run_media(rid, subpath):
+    """Serve generated images/videos from a pipeline run output folder."""
+    from flask import send_file
+
+    run_dir = (Path(__file__).parent / "data" / "pipeline_outputs" / f"run_{rid}").resolve()
+    target = (run_dir / subpath).resolve()
+    if not str(target).startswith(str(run_dir)):
+        return {"error": "forbidden"}, 403
+    if not target.is_file():
+        return {"error": "not found"}, 404
+
+    ext = target.suffix.lower()
+    mime = {
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+    }.get(ext, "application/octet-stream")
+    return send_file(target, mimetype=mime)
 
 
 @app.get("/api/pipelines/<int:pid>/runs")
@@ -3028,7 +3456,9 @@ OPERATOR_EXECUTABLE_ACTIONS_DOC = (
     "list_workflows, create_workflow, run_workflow, create_workflow_from_template, "
     "create_workflow_from_brief, list_workflow_templates, "
     "list_content_formats, apply_content_format, "
-    "list_seedance_styles, preview_seedance_prompt, apply_seedance_style, "
+    "list_seedance_styles, create_seedance_style, fork_seedance_style, preview_seedance_prompt, apply_seedance_style, "
+    "list_seedance_formats, get_seedance_format, create_seedance_format, update_seedance_format, "
+    "fork_seedance_format, delete_seedance_format, preview_seedance_format, apply_seedance_format, "
     "scrape_content, list_scraped_content, analyze_scraped, remix_scraped, delete_scraped_content, "
     "list_winning_ads, mark_winning, spin_variants_from_winning, create_ugc_batch, spy_remix, "
     "one_brief_v2, url_to_ad_generate, creative_score, post_prod_pack, check_credits, "
@@ -3038,7 +3468,8 @@ OPERATOR_EXECUTABLE_ACTIONS_DOC = (
     "list_library_images, list_dubbing_jobs, start_dubbing, "
     "list_pending_approvals, approve_team_item, list_webhooks, "
     "get_analytics_summary, list_sequences, run_sequence, "
-    "list_pipelines, run_pipeline, list_caption_styles, "
+    "create_slideshow, generate_carousel_slideshow, "
+    "list_pipelines, create_pipeline, create_pipeline_from_brief, create_pipeline_from_studio, run_pipeline, list_caption_styles, "
     "list_export_jobs, create_export_job, get_episode_editor_state, "
     "list_audit_events, get_white_label, list_users, "
     "list_schedules, create_schedule, update_schedule, delete_schedule, run_schedule_now, "
@@ -3142,7 +3573,8 @@ def _score_verdict(ep: dict) -> str:
     verdict = str(data.get("verdict") or "").strip().lower()
     if verdict:
         return verdict
-    total = float(data.get("total_score") or data.get("composite") or 0)
+    from virality_scoring.verdict import gate_total
+    total = gate_total(data)
     threshold = _virality_threshold()
     if total >= threshold:
         return "auto_approve"
@@ -3154,8 +3586,9 @@ def _score_verdict(ep: dict) -> str:
 def _score_meets_render_gate(ep: dict, force_generate: bool = False) -> tuple[bool, str]:
     if force_generate:
         return True, ""
+    from virality_scoring.verdict import gate_total
     data = _episode_score_data(ep)
-    total = float(data.get("total_score") or data.get("composite") or 0)
+    total = gate_total(data)
     threshold = _virality_threshold()
     if total >= threshold:
         return True, ""
@@ -3206,27 +3639,96 @@ def _gate_auto_generate(
     return True, "", 200
 
 
-def _preflight_generation() -> tuple[bool, str, int]:
-    """Credits + daily cost cap (non-operator surfaces)."""
+def _preflight_generation() -> tuple[bool, str, int, dict]:
+    """Paid access, credits, and daily cost cap (non-operator surfaces)."""
     uid = g.user_id
-    credits = db.get_credits(uid)
-    remaining = int(credits.get("credits_remaining") or 0)
-    if remaining <= 0:
-        return False, "Insufficient credits for generation.", 402
+    extra: dict = {}
+    if _billing.requires_paid_subscription(uid):
+        return (
+            False,
+            "Active paid subscription required. Upgrade in Settings → Billing.",
+            402,
+            {"upgrade_required": True},
+        )
+    if not _billing.has_free_access(uid):
+        credits = db.get_credits(uid)
+        remaining = int(credits.get("credits_remaining") or 0)
+        if remaining <= 0:
+            return False, "Insufficient credits for generation.", 402, {
+                "upgrade_required": True,
+            }
     cap_str = db.get_setting("daily_cost_cap_usd")
     if cap_str:
         try:
             cap = float(cap_str)
-            today = db.today_costs_usd()
+            today = db.today_costs_usd(uid)
             if today >= cap:
                 return (
                     False,
                     f"Daily cost cap ${cap:.2f} reached (${today:.2f} spent today).",
                     403,
+                    {},
                 )
         except ValueError:
             pass
-    return True, "", 200
+    return True, "", 200, {}
+
+
+def _charge_generation_credits(
+    *,
+    model: str = "ugc_build",
+    amount: int = 1,
+    idempotency_key: str | None = None,
+    reference_id: str | None = None,
+) -> tuple[bool, str, int, dict]:
+    """Preflight + atomic credit deduction for expensive generation routes."""
+    ok, msg, code, extra = _preflight_generation()
+    if not ok:
+        return ok, msg, code, extra
+    uid = g.user_id
+    if _billing.has_free_access(uid):
+        return True, "", 200, extra
+    result = db.deduct_credits(
+        uid,
+        amount,
+        model=model,
+        reference_id=reference_id,
+        idempotency_key=idempotency_key,
+    )
+    if not result.get("success"):
+        err = result.get("error") or "deduction_failed"
+        if err == "insufficient_credits":
+            return False, "Insufficient credits for generation.", 402, {
+                "upgrade_required": True,
+            }
+        return False, f"Credit deduction failed: {err}", 402, extra
+    extra = dict(extra)
+    extra["credits_remaining"] = result.get("remaining")
+    return True, "", 200, extra
+
+
+def _brand_kit_prompt_suffix() -> str:
+    """Active brand kit context for LLM system prompts."""
+    try:
+        bk = db.get_active_brand_kit()
+    except Exception:
+        bk = None
+    if not bk:
+        return ""
+    parts: list[str] = []
+    if bk.get("tone_of_voice"):
+        parts.append(f"Brand tone: {bk['tone_of_voice']}")
+    if bk.get("voice_traits"):
+        parts.append(f"Voice traits: {bk['voice_traits']}")
+    if bk.get("target_audience"):
+        parts.append(f"Target audience: {bk['target_audience']}")
+    if bk.get("do_say"):
+        parts.append(f"Always say / emphasize: {bk['do_say']}")
+    if bk.get("dont_say"):
+        parts.append(f"Never say / avoid: {bk['dont_say']}")
+    if not parts:
+        return ""
+    return "\n\nBrand kit (must follow):\n" + "\n".join(parts)
 
 
 def _operator_int(val, default: int = 0) -> int:
@@ -3269,12 +3771,14 @@ def _resolve_workflow_auto_generate(body: dict, autonomy_mode: str) -> bool:
 
 def _after_render_publish_handling(eid: int, ep: dict) -> None:
     """Post-render: pending_review queue or auto-publish when configured."""
+    from virality_scoring.verdict import gate_total
     autonomy_mode = _get_autonomy_mode(
         {"client_id": (ep.get("config") or {}).get("client_id")}
     )
     verdict = _score_verdict(ep)
     threshold = _virality_threshold()
-    total = float(_episode_score_data(ep).get("total_score") or 0)
+    score_data = _episode_score_data(ep)
+    total = gate_total(score_data)
     score_ok = verdict == "auto_approve" or total >= threshold
 
     if autonomy_mode == "hitl" or not score_ok:
@@ -3310,8 +3814,18 @@ OPERATOR_ROLE_REQUIREMENTS = {
     "create_workflow_from_brief": "editor",
     "apply_content_format": "editor",
     "list_seedance_styles": "viewer",
+    "create_seedance_style": "editor",
+    "fork_seedance_style": "editor",
     "preview_seedance_prompt": "viewer",
     "apply_seedance_style": "editor",
+    "list_seedance_formats": "viewer",
+    "get_seedance_format": "viewer",
+    "create_seedance_format": "editor",
+    "update_seedance_format": "editor",
+    "fork_seedance_format": "editor",
+    "delete_seedance_format": "editor",
+    "preview_seedance_format": "viewer",
+    "apply_seedance_format": "editor",
     "run_workflow": "editor",
     "generate_script": "editor",
     "generate_hooks": "editor",
@@ -3362,7 +3876,12 @@ OPERATOR_ROLE_REQUIREMENTS = {
     "get_analytics_summary": "viewer",
     "list_sequences": "viewer",
     "run_sequence": "editor",
+    "create_slideshow": "editor",
+    "generate_carousel_slideshow": "editor",
     "list_pipelines": "viewer",
+    "create_pipeline": "editor",
+    "create_pipeline_from_brief": "editor",
+    "create_pipeline_from_studio": "editor",
     "run_pipeline": "editor",
     "list_caption_styles": "viewer",
     "list_export_jobs": "viewer",
@@ -3406,6 +3925,7 @@ def _operator_apply_ugc_context(payload: dict, context: dict | None) -> dict:
         "winning_ad_id",
         "url",
         "route",
+        "seedance_style_id",
     ):
         val = context.get(key)
         if val is not None and val != "":
@@ -3441,6 +3961,20 @@ def _operator_apply_ugc_context(payload: dict, context: dict | None) -> dict:
     ref_images = context.get("reference_images")
     if isinstance(ref_images, list) and ref_images:
         merged.setdefault("reference_images", ref_images)
+    ref_avatars = context.get("reference_avatars")
+    if isinstance(ref_avatars, list) and ref_avatars:
+        merged.setdefault("reference_avatars", ref_avatars)
+    face_ref_media = context.get("face_reference_media")
+    if isinstance(face_ref_media, dict) and face_ref_media:
+        merged.setdefault("face_reference_media", face_ref_media)
+    for key in ("face_reference", "face_cutout", "avatar_id", "actor_id", "reference_image_url"):
+        val = context.get(key)
+        if val is not None and val != "":
+            merged.setdefault(key, val)
+    for key in ("slide_count", "platform", "slideshow_name"):
+        val = context.get(key)
+        if val is not None and val != "":
+            merged.setdefault(key, val)
     return merged
 
 
@@ -3525,7 +4059,11 @@ def _ugc_enforce_plan_sections(
 ) -> list[dict]:
     """Cap LLM plan sections and normalize per-section duration."""
     out: list[dict] = []
-    sec_dur = max(3, min(max_clip_s, _operator_int(duration_s, 15) // max(1, num_sections)))
+    # Multi-clip Seedance: each segment is up to 15s (not total_duration / N).
+    if num_sections > 1:
+        sec_dur = min(max_clip_s, 15)
+    else:
+        sec_dur = max(3, min(max_clip_s, _operator_int(duration_s, 15)))
     for i, raw in enumerate(sections or []):
         if i >= num_sections:
             break
@@ -3627,7 +4165,7 @@ def _ugc_studio_create_plan(
     duration_s = _operator_int(duration_s, _ugc_default_duration_s(avatar_style))
     num_sections = _ugc_resolve_num_sections(avatar_style, duration_s, num_sections)
     plan_id = _uuid.uuid4().hex[:12]
-    sec_duration = max(3, duration_s // num_sections)
+    sec_duration = 15 if num_sections > 1 else max(3, duration_s)
 
     try:
         from script_generator import call_llm
@@ -3731,7 +4269,7 @@ def _run_ugc_batch_worker(batch_id: int, user_id: int) -> None:
                         concept = f"{concept} — variation {v + 1}"
                     if hook:
                         concept = f"{hook}. {concept}"
-                    config = generate_script(concept)
+                    config = generate_script(concept, humanize=_resolve_humanize_flag(batch))
                     config["avatar_style"] = avatar_style
                     config["ugc_batch_id"] = batch_id
                     ep_title = (
@@ -3845,6 +4383,14 @@ def _ugc_studio_resolve_ref_paths(payload: dict) -> list[Path]:
             m_av = re.search(r"/api/avatars/img/([^?\s#]+)", url)
             if m_av:
                 _add(f"data/avatars/{m_av.group(1)}")
+            m_lib = re.search(r"/api/library/images/(\d+)/file", url)
+            if m_lib:
+                try:
+                    img = db.get_library_image(int(m_lib.group(1)))
+                    if img and img.get("file_path"):
+                        _add(str(img["file_path"]))
+                except (TypeError, ValueError):
+                    pass
 
     return paths
 
@@ -3900,6 +4446,129 @@ def _ugc_studio_resolve_face_ref_path(payload: dict) -> Path | None:
                 resolved = _resolve_one(f"data/avatars/{m2.group(1)}")
                 if resolved:
                     return resolved
+            m_char = re.search(r"/api/characters/(\d+)/image", url)
+            if m_char:
+                try:
+                    ch = db.get_character(int(m_char.group(1)))
+                    if ch and ch.get("reference_image_path"):
+                        resolved = _resolve_one(str(ch["reference_image_path"]))
+                        if resolved:
+                            return resolved
+                except (TypeError, ValueError):
+                    pass
+    return None
+
+
+def _ugc_studio_resolve_avatar_id_path(avatar_id: str) -> Path | None:
+    """Resolve generated/upload avatar id to local image path."""
+    aid = (avatar_id or "").strip()
+    if not aid or ".." in aid or "/" in aid or "\\" in aid:
+        return None
+    for ext in AVATAR_UPLOAD_EXTS:
+        p = AVATARS_DIR / f"{aid}{ext}"
+        if p.is_file():
+            return p
+    return _resolve_avatar_filepath(aid)
+
+
+def _ugc_studio_resolve_actor_id_path(actor_id: str) -> Path | None:
+    """Resolve built-in actor id (bi_*) to local image path."""
+    aid = (actor_id or "").strip()
+    if not aid:
+        return None
+    try:
+        import builtin_actors as _ba
+        for row in _ba.list_builtin_actors(include_missing_files=True):
+            if str(row.get("id") or "").strip() == aid:
+                fn = str(row.get("filename") or "").strip()
+                if fn:
+                    return _ba.resolve_builtin_avatar_path(fn)
+    except Exception:
+        pass
+    return None
+
+
+def _ugc_studio_resolve_avatar_url_path(url: str) -> Path | None:
+    """Resolve /api/avatars/img/... URL to local avatar file (incl. builtin)."""
+    m = re.search(r"/api/avatars/img/([^?\s#]+)", url or "")
+    if m:
+        return _resolve_avatar_filepath(m.group(1))
+    return None
+
+
+def _ugc_studio_resolve_slideshow_reference_path(payload: dict) -> Path | None:
+    """Resolve actor/avatar refs for slideshow GPT Image 2 identity (same precedence as video build)."""
+    if not isinstance(payload, dict):
+        return None
+
+    face = _ugc_studio_resolve_face_ref_path(payload)
+    if face:
+        return face
+
+    avatar_id = (payload.get("avatar_id") or "").strip()
+    if avatar_id:
+        resolved = _ugc_studio_resolve_avatar_id_path(avatar_id)
+        if resolved:
+            return resolved
+
+    actor_id = (payload.get("actor_id") or "").strip()
+    if actor_id:
+        resolved = _ugc_studio_resolve_actor_id_path(actor_id)
+        if resolved:
+            return resolved
+
+    refs = payload.get("reference_avatars")
+    if isinstance(refs, list):
+        for item in refs:
+            if not isinstance(item, dict):
+                continue
+            sp = item.get("server_path") or item.get("serverPath")
+            if sp:
+                p = Path(str(sp))
+                if not p.is_absolute():
+                    p = (Path(__file__).parent / sp).resolve()
+                if p.is_file():
+                    return p
+            url = item.get("url") or ""
+            if isinstance(url, str) and url.strip():
+                resolved = _ugc_studio_resolve_avatar_url_path(url)
+                if resolved:
+                    return resolved
+                paths = _ugc_studio_resolve_ref_paths({
+                    "reference_media": [{"url": url}],
+                })
+                if paths:
+                    return paths[0]
+
+    ref_media = payload.get("reference_media") or []
+    if isinstance(ref_media, list) and ref_media:
+        avatar_items = [m for m in ref_media if isinstance(m, dict) and m.get("type") == "avatar"]
+        other_items = [m for m in ref_media if isinstance(m, dict) and m.get("type") != "avatar"]
+        for batch in (avatar_items, other_items):
+            if batch:
+                paths = _ugc_studio_resolve_ref_paths({"reference_media": batch})
+                if paths:
+                    return paths[0]
+
+    ref_images = payload.get("reference_images")
+    if isinstance(ref_images, list) and ref_images:
+        paths = _ugc_studio_resolve_ref_paths({"reference_images": ref_images})
+        if paths:
+            return paths[0]
+
+    url = (payload.get("reference_image_url") or "").strip()
+    if url:
+        if url.startswith(("http://", "https://")):
+            import slideshow_generator
+            try:
+                return slideshow_generator._resolve_reference_path(url, UPLOAD_DIR)
+            except Exception:
+                return None
+        p = Path(url)
+        if not p.is_absolute():
+            p = (Path(__file__).parent / url).resolve()
+        return p if p.is_file() else None
+
     return None
 
 
@@ -3932,13 +4601,24 @@ def _ugc_studio_generate_plan_from_concept(
     num_sections = _ugc_resolve_num_sections(
         avatar_style, duration_s, num_sections, seedance_style_id=seedance_style_id,
     )
-    sec_duration = max(3, min(15, duration_s // num_sections))
+    sec_duration = 15 if num_sections > 1 else max(3, min(15, duration_s))
     from script_generator import call_llm
     from seedance_prompt_builder import seedance_plan_system_addon
-    from seedance_styles import resolve_seedance_style
+    from seedance_styles import effective_seedance_style_id, resolve_seedance_style
     import json as _j2
 
-    style = resolve_seedance_style(seedance_style_id, avatar_style)
+    effective_id = effective_seedance_style_id(
+        seedance_style_id,
+        num_sections=num_sections,
+        duration_s=duration_s,
+        avatar_style=avatar_style,
+    )
+    style = resolve_seedance_style(
+        effective_id,
+        avatar_style,
+        num_sections=num_sections,
+        duration_s=duration_s,
+    )
     system = (
         f"Create a {num_sections}-section UGC video storyboard. "
         f"Style: {avatar_style}. Seedance format: {style['name']} ({style['ref']}). "
@@ -3948,12 +4628,14 @@ def _ugc_studio_generate_plan_from_concept(
         "\"segment_role\": \"establishing\"|\"continuation\", "
         "\"seedance_style_id\": str}]}. "
         "motion_prompt MUST be full Seedance prose (one block, no markdown)."
+        + _brand_kit_prompt_suffix()
     )
     if _ugc_is_seedance_video_model("seedance_2.0_fast"):
         system += seedance_plan_system_addon(
             seedance_style_id=style.get("id"),
             num_sections=num_sections,
             duration_s=duration_s,
+            avatar_style=avatar_style,
         )
     raw = call_llm(
         [{"role": "system", "content": system},
@@ -3995,15 +4677,15 @@ def _ugc_studio_section_image(
 ) -> Path | None:
     """Generate or reuse a still for Seedance reference-to-video."""
     if skip_image_gen and reference_images:
-        if idx == 0 or len(reference_images) == 1:
-            ref = reference_images[0]
-        else:
+        if len(reference_images) > 1:
             from pipeline import composite_reference_images
 
             composite_path = out_dir / f"section_{idx}_composite.jpg"
             if not composite_path.exists():
                 composite_reference_images(reference_images, composite_path)
             ref = composite_path
+        else:
+            ref = reference_images[0]
         logger.info(
             "ugc.build.image_done",
             extra={
@@ -4081,6 +4763,8 @@ def _ugc_studio_section_video(
     seedance_style_id: str | None = None,
     avatar_identity_prefix: str = "",
     render_meta: dict | None = None,
+    aspect: str = "9:16",
+    s1_section: dict | None = None,
 ) -> Path:
     """Animate still → clip; Seedance/Kling with optional native audio."""
     from seedance_prompt_builder import finalize_section_prompt, is_full_seedance_prompt
@@ -4096,6 +4780,7 @@ def _ugc_studio_section_video(
                 total_segments=total_segments,
                 total_seconds=total_seconds,
                 seedance_style_id=sec.get("seedance_style_id") or seedance_style_id,
+                s1_section=s1_section,
             )
         elif use_native_audio:
             script = (sec.get("script") or "").strip()
@@ -4124,6 +4809,7 @@ def _ugc_studio_section_video(
         seedance_kwargs: dict = {
             "duration": min(dur, max_d),
             "generate_audio": True,
+            "aspect": (aspect or "9:16").strip() or "9:16",
         }
         if reference_video_path and reference_video_path.exists():
             seedance_kwargs["reference_video_path"] = reference_video_path
@@ -4159,6 +4845,7 @@ def _ugc_studio_execute_build(
     duration_s: int = 30,
     num_sections: int = 4,
     music_selection: dict | None = None,
+    auto_edit: bool | None = None,
     video_model: str = "seedance_2.0_fast",
     image_model: str = "gpt_image_2",
     voice_model: str = "native",
@@ -4174,8 +4861,13 @@ def _ugc_studio_execute_build(
     on_log: callable | None = None,
     seedance_style_id: str | None = None,
     anchor_video_ref: bool = True,
+    aspect_ratio: str = "9:16",
+    clone_id: int | None = None,
+    creative_score: dict | None = None,
 ) -> dict:
     """Run quick build synchronously. Returns episode_id, logs, status."""
+    uid = auth.current_user_id()
+    auto_edit_on = _ugc_studio_bool_flag(auto_edit, default=True)
     logs: list[str] = []
 
     def log(msg: str) -> None:
@@ -4201,6 +4893,17 @@ def _ugc_studio_execute_build(
         "reference_media": reference_media or [],
     }
     ref_paths = _ugc_studio_resolve_ref_paths(payload_refs)
+    if clone_id:
+        try:
+            for ref in db.get_clone_face_refs(int(clone_id)):
+                p = Path(ref)
+                if not p.is_absolute():
+                    p = (Path(__file__).parent / ref).resolve()
+                if p.is_file() and p not in ref_paths:
+                    ref_paths.insert(0, p)
+            skip_image_gen = True
+        except Exception:
+            pass
     face_ref_path = _ugc_studio_resolve_face_ref_path({
         "face_reference_media": face_reference_media,
         "face_reference": face_reference,
@@ -4231,6 +4934,14 @@ def _ugc_studio_execute_build(
         avatar_style, duration_s, num_sections, seedance_style_id=seedance_style_id,
     )
     duration_s = _operator_int(duration_s, _ugc_default_duration_s(avatar_style))
+    from seedance_styles import effective_seedance_style_id
+
+    seedance_style_id = effective_seedance_style_id(
+        seedance_style_id,
+        num_sections=resolved_sections,
+        duration_s=duration_s,
+        avatar_style=avatar_style,
+    )
 
     if not isinstance(plan, dict) or not plan.get("sections"):
         log("[build] Generating plan from concept...")
@@ -4270,6 +4981,9 @@ def _ugc_studio_execute_build(
         has_avatar_ref=bool(ref_paths),
         has_explicit_face=has_explicit_face,
     )
+    aspect = (
+        aspect_ratio or (plan or {}).get("aspect_ratio") or "9:16"
+    ).strip() or "9:16"
     is_clone_build = _ugc_is_clone_reel_build(plan, concept)
     if is_clone_build and has_explicit_face:
         from seedance_prompt_builder import is_full_seedance_prompt
@@ -4362,6 +5076,7 @@ def _ugc_studio_execute_build(
                     if not _ugc_same_local_path(p, img_path)
                     and not _ugc_same_local_path(p, face_ref_path)
                 ] or None
+            s1_sec = sections[0] if i > 0 and sections else None
             vid_path = _ugc_studio_section_video(
                 Path(img_path),
                 sec,
@@ -4378,6 +5093,8 @@ def _ugc_studio_execute_build(
                 seedance_style_id=seedance_style_id,
                 avatar_identity_prefix=avatar_identity_prefix,
                 render_meta=clip_meta,
+                aspect=aspect,
+                s1_section=s1_sec,
             )
             if clip_meta:
                 section_render_meta.append(clip_meta)
@@ -4418,12 +5135,26 @@ def _ugc_studio_execute_build(
         video_model=video_model,
         use_native_audio=bool(use_native_audio),
         section_render_meta=section_render_meta,
+        user_id=uid,
+        auto_edit=auto_edit,
+        aspect_ratio=aspect,
+        seedance_style_id=seedance_style_id,
+        clone_id=clone_id,
+        creative_score=creative_score,
     )
     log(f"[build] Episode #{eid} ready")
+    logger.info(
+        "ugc.build.done",
+        extra={
+            "event": "ugc.build.done",
+            "episode_id": eid,
+            "user_id": uid,
+        },
+    )
     return {"episode_id": eid, "logs": logs, "status": "done", "plan": plan}
 
 
-def _ugc_studio_sse_stream(build_fn):
+def _ugc_studio_sse_stream(build_fn, user_id: int = 0):
     """Run UGC build in a worker thread; yield SSE log lines as they arrive."""
     import queue
     import threading
@@ -4436,6 +5167,8 @@ def _ugc_studio_sse_stream(build_fn):
         log_q.put(("log", msg))
 
     def worker() -> None:
+        if user_id:
+            set_current_user(user_id)
         try:
             result_box["result"] = build_fn(on_log=on_log)
         except Exception as exc:
@@ -4466,6 +5199,101 @@ def _ugc_studio_sse_stream(build_fn):
     yield f"data: {_json.dumps({'log': f'[build] Episode #{eid} ready', 'done': True, 'status': 'done', 'episode_id': eid})}\n\n"
 
 
+def _ugc_studio_burn_captions_once(
+    video_in: Path,
+    ep_dir: Path,
+    *,
+    attempt: int,
+    log: callable | None = None,
+    caption_style: str = "tiktok_bounce",
+) -> tuple[Path, str | None]:
+    """Single caption burn attempt. Returns (output_path, skip_reason or None on success)."""
+    import subtitles as subs_mod
+
+    def _log(msg: str) -> None:
+        if log:
+            log(msg)
+
+    out = ep_dir / "final_captioned.mp4"
+    audio = ep_dir / f"caption_source_{attempt}.mp3"
+    ass_path = ep_dir / f"subs_word_{attempt}.ass"
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(video_in), "-vn",
+            "-c:a", "libmp3lame", "-b:a", "192k",
+            str(audio),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    words = subs_mod.transcribe_to_words(audio)
+    if not words:
+        return video_in, "no_speech"
+    subs_mod.words_to_ass(words, ass_path, caption_style=caption_style)
+    subs_mod.burn_subtitles(video_in, ass_path, out)
+    if not out.is_file() or out.stat().st_size < 1024:
+        return video_in, "burn_output_missing"
+    _log(f"[build] Captions burned ({len(words)} words)")
+    return out, None
+
+
+def _ugc_studio_burn_captions(
+    video_in: Path,
+    ep_dir: Path,
+    *,
+    log: callable | None = None,
+    max_attempts: int = 2,
+    caption_style: str = "tiktok_bounce",
+) -> Path:
+    """TikTok-style burned captions using faster-whisper; retries once on failure."""
+    import subtitles as subs_mod
+
+    def _log(msg: str) -> None:
+        if log:
+            log(msg)
+
+    if not video_in.is_file():
+        return video_in
+
+    attempts = max(1, min(int(max_attempts or 2), 3))
+    last_reason = "unknown"
+    last_error = ""
+
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            subs_mod.reset_whisper_model()
+            _log(f"[build] Retrying captions (attempt {attempt}/{attempts})…")
+        else:
+            _log("[build] Generating captions (faster-whisper)…")
+        try:
+            result, reason = _ugc_studio_burn_captions_once(
+                video_in, ep_dir, attempt=attempt, log=log,
+                caption_style=caption_style,
+            )
+            if reason is None:
+                return result
+            last_reason = reason
+            if reason == "no_speech":
+                _log("[build] No speech detected — skipping captions")
+                return video_in
+            _log(f"[build] Caption attempt {attempt} failed ({reason})")
+        except Exception as exc:
+            last_error = str(exc)[:400]
+            logger.warning(
+                "ugc.captions.failed",
+                extra={"error": last_error, "attempt": attempt},
+            )
+            _log(f"[build] Caption attempt {attempt} failed: {last_error}")
+
+    if last_error:
+        _log(f"[build] Captions skipped after {attempts} attempts: {last_error}")
+    else:
+        _log(f"[build] Captions skipped after {attempts} attempts ({last_reason})")
+    return video_in
+
+
 def _ugc_studio_finalize_build(
     *,
     concept: str,
@@ -4477,11 +5305,28 @@ def _ugc_studio_finalize_build(
     video_model: str = "seedance_2.0_fast",
     use_native_audio: bool = True,
     section_render_meta: list[dict] | None = None,
+    user_id: int = 0,
+    auto_edit: bool | None = True,
+    aspect_ratio: str = "9:16",
+    seedance_style_id: str | None = None,
+    clone_id: int | None = None,
+    caption_style: str = "tiktok_bounce",
+    creative_score: dict | None = None,
 ) -> int:
-    """Stitch section clips, apply music, persist episode. Returns episode_id."""
+    """Stitch section clips, optional captions + music, persist episode. Returns episode_id."""
     title = (plan or {}).get("title") or concept[:80] or "UGC Build"
     vm = (video_model or "seedance_2.0_fast").strip()
     ai_model = "seedance_fast" if _ugc_is_seedance_video_model(vm) else "kling_v3"
+    if not seedance_style_id and isinstance(plan, dict):
+        seedance_style_id = plan.get("seedance_style_id")
+    if clone_id:
+        clone = db.get_clone(int(clone_id))
+        if clone and clone.get("voice_id"):
+            voice_id = clone["voice_id"]
+        else:
+            voice_id = None
+    else:
+        voice_id = None
     config: dict = {
         "title": title,
         "concept": concept,
@@ -4495,9 +5340,19 @@ def _ugc_studio_finalize_build(
         "scenes": _ugc_plan_to_scenes(plan or {"sections": sections}),
         "hitl_render_approved": True,
         "ugc_studio_build": True,
+        "auto_edit": _ugc_studio_bool_flag(auto_edit, default=True),
+        "burn_subtitles": _ugc_studio_bool_flag(auto_edit, default=True),
         "num_sections": len(sections),
         "duration_s": sum(_operator_int(s.get("duration_s"), 8) for s in sections) or 15,
+        "caption_style": caption_style,
     }
+    if seedance_style_id:
+        config["seedance_style_id"] = seedance_style_id
+    if clone_id:
+        config["clone_id"] = int(clone_id)
+        if voice_id:
+            config["voice_id"] = voice_id
+            config["clone_voice_id"] = voice_id
     if (
         _ugc_is_single_section_talking_head(avatar_style)
         and len(sections) <= 1
@@ -4518,8 +5373,12 @@ def _ugc_studio_finalize_build(
             "atlas_prediction_id": last_meta.get("atlas_prediction_id"),
             "provider": last_meta.get("provider"),
         }
+    if isinstance(creative_score, dict) and creative_score:
+        config["creative_score"] = creative_score
+        if not config.get("virality_score"):
+            config["virality_score"] = creative_score
 
-    eid = db.create_episode(title, config)
+    eid = db.create_episode(title, config, user_id=user_id or None)
     ep_dir = OUTPUT_DIR / f"episode_{eid}"
     ep_dir.mkdir(parents=True, exist_ok=True)
 
@@ -4530,20 +5389,51 @@ def _ugc_studio_finalize_build(
         db.update_episode(eid, status="failed")
         return eid
 
-    from pipeline import concat_clips
+    from pipeline import concat_clips, normalize_portrait_video
     from music import pick_track_from_config, mix_music_on_video, resolve_music_volume
 
     stitched = ep_dir / "stitched.mp4"
     concat_clips(valid, stitched, keep_audio=bool(use_native_audio))
+    portrait = ep_dir / "stitched_portrait.mp4"
+    working = normalize_portrait_video(
+        stitched, portrait, keep_audio=bool(use_native_audio),
+    )
+    ugc_aspect = (
+        aspect_ratio or (plan or {}).get("aspect_ratio") or "9:16"
+    ).strip() or "9:16"
+    config["format"] = ugc_aspect
+    config["aspect_ratio"] = ugc_aspect
+
+    if config.get("auto_edit") and working.exists():
+        try:
+            config["raw_preview_relpath"] = str(working.relative_to(OUTPUT_DIR))
+        except ValueError:
+            config["raw_preview_relpath"] = str(working)
+
+    def _finalize_log(msg: str) -> None:
+        logger.info("ugc.finalize", extra={"event": "ugc.finalize", "detail": msg})
+
+    if config.get("auto_edit") and config.get("burn_subtitles"):
+        captioned = _ugc_studio_burn_captions(
+            working, ep_dir, log=_finalize_log,
+            caption_style=config.get("caption_style") or "tiktok_bounce",
+        )
+        if captioned.name == "final_captioned.mp4" and captioned.is_file():
+            working = captioned
+            config["captions_burned"] = True
+        else:
+            config["captions_burned"] = False
+            config["caption_skip_reason"] = "burn_failed_or_no_speech"
+
     final = ep_dir / "final.mp4"
     music_path = pick_track_from_config(config)
     if music_path and music_path.exists():
-        vol = resolve_music_volume(config, video_path=stitched)
-        mix_music_on_video(stitched, music_path, final, music_volume=vol)
+        vol = resolve_music_volume(config, video_path=working)
+        mix_music_on_video(working, music_path, final, music_volume=vol)
         out_path = final
         config["music_mux_applied"] = True
     else:
-        out_path = stitched
+        out_path = working
         sel = config.get("music_selection")
         if isinstance(sel, dict) and sel.get("track_id"):
             config["music_mux_applied"] = False
@@ -4612,7 +5502,22 @@ def _operator_chat_reply(
         "SEEDANCE MULTI-CLIP: max 15s per clip. For 45s/60s videos use num_sections=3 or 4; segment 1 "
         "has camera lift, segments 2+ use full continuation prompts with @video_1 from the first clip. "
         "Face cutout dual-ref is Replicate-only (Atlas uses scene image only). "
-        "Use list_seedance_styles / apply_seedance_style for walking selfie, B2B desk, podcast formats. "
+        "Use list_seedance_styles / create_seedance_style / fork_seedance_style / apply_seedance_style for "
+        "walking selfie, B2B desk, podcast, and brand-specific custom styles. "
+        "Use list_seedance_formats / get_seedance_format / create_seedance_format / update_seedance_format / "
+        "fork_seedance_format / preview_seedance_format / apply_seedance_format for full UGC motion formats "
+        "(canonical_block + rule_applicability + capture_spec). "
+        "Create a NEW format (via create_seedance_format) when capture style, avatar position, or rule-44 "
+        "equivalent differs materially — see FORMAT-CREATION-GUIDE (8 steps). "
+        "Pick a builtin (list_seedance_formats) for walking yapper, tripod seated, podcast, or B2B desk. "
+        "canonical_block keys: format_declaration, camera_continuity_clause, opening_shot_pattern, "
+        "realism_guardrails, voice_direction_adaptation, final_spec_line. "
+        "rule_applicability: apply_unchanged (list), adapt (object), drop (list), replace (object). "
+        "Never write formats directly to DB — always use create_seedance_format / update_seedance_format. "
+        "You can create and run visual graphs with create_pipeline_from_studio, create_pipeline_from_brief, "
+        "create_pipeline, list_pipelines, and run_pipeline. "
+        "Photo slideshows / IG carousels: create_slideshow (default 5 slides with on-image text, "
+        "GPT Image 2; platforms ig_carousel 4:5 or tiktok 9:16; export via POST /api/sequences/{id}/export). "
         "When attached briefs are provided, reference them specifically. "
         "Only claim you already ran a tool if the user explicitly asked for that action in this turn. "
         f"\n\nCurrent context:\n{ctx_block}"
@@ -4825,6 +5730,8 @@ def _operator_infer_action(
     lower = text.lower()
     ctx = context if isinstance(context, dict) else {}
     payload: dict = {}
+    att_list = attachments if isinstance(attachments, list) else []
+    has_attachments = bool(att_list)
 
     workflow_id_match = re.search(r"workflow\s+#?(\d+)", lower)
     episode_id_match = re.search(r"episode\s+#?(\d+)", lower)
@@ -5046,6 +5953,33 @@ def _operator_infer_action(
         return "delete_scraped_content", {"scraped_content_id": scraped_id}
     if any(k in lower for k in ("analytics summary", "usage stats", "dashboard stats")):
         return "get_analytics_summary", {"days": 30}
+    slide_count_match = re.search(r"\b(\d+)\s*[- ]?\s*slide", lower)
+    slide_count = (
+        int(slide_count_match.group(1))
+        if slide_count_match
+        else _operator_int(ctx.get("slide_count"), 5)
+    )
+    if re.search(r"\b(slideshow|photo\s+slideshow|carousel\s+slides?)\b", lower) and any(
+        k in lower
+        for k in ("make", "create", "generate", "build", "want", "need", "give me")
+    ):
+        platform = "tiktok" if "tiktok" in lower else "ig_carousel"
+        if any(k in lower for k in ("ig carousel", "instagram carousel", "4:5", "4x5")):
+            platform = "ig_carousel"
+        return "create_slideshow", {
+            "concept": (ctx.get("concept") or ctx.get("hook") or text).strip(),
+            "slide_count": slide_count,
+            "platform": ctx.get("platform") or platform,
+            "reference_image_url": ctx.get("reference_image_url"),
+            "face_reference_media": ctx.get("face_reference_media"),
+            "face_reference": ctx.get("face_reference"),
+            "face_cutout": ctx.get("face_cutout"),
+            "reference_avatars": ctx.get("reference_avatars"),
+            "reference_media": ctx.get("reference_media"),
+            "avatar_id": ctx.get("avatar_id"),
+            "actor_id": ctx.get("actor_id"),
+            "name": ctx.get("slideshow_name"),
+        }
     if any(k in lower for k in ("list sequences", "my sequences", "story sequences")):
         return "list_sequences", {}
     seq_match = re.search(r"sequence\s+#?(\d+)", lower)
@@ -5053,9 +5987,79 @@ def _operator_infer_action(
         return "run_sequence", {"sequence_id": int(seq_match.group(1))}
     if any(k in lower for k in ("list pipelines", "workflow builder", "saved pipelines")):
         return "list_pipelines", {}
+    if any(k in lower for k in ("create pipeline from brief", "pipeline from brief")) and has_attachments:
+        return "create_pipeline_from_brief", {"attachments": att_list, "prompt": text}
+    if any(k in lower for k in ("create pipeline from studio", "pipeline from studio", "save pipeline from this studio")):
+        return "create_pipeline_from_studio", {
+            "concept": ctx.get("concept") or "",
+            "sections": (ctx.get("plan") or {}).get("sections") if isinstance(ctx.get("plan"), dict) else None,
+            "music_selection": ctx.get("music_selection"),
+            "avatar_style": ctx.get("avatar_style"),
+            "auto_edit": ctx.get("auto_edit", True),
+            "num_sections": ctx.get("num_sections"),
+            "name": f"{(ctx.get('concept') or 'Studio').strip()[:64]} Pipeline",
+        }
     pipe_match = re.search(r"pipeline\s+#?(\d+)", lower)
     if pipe_match and "run" in lower:
         return "run_pipeline", {"pipeline_id": int(pipe_match.group(1))}
+    if any(k in lower for k in ("list seedance format", "seedance formats", "ugc formats", "motion formats")):
+        return "list_seedance_formats", {}
+    if any(k in lower for k in ("get seedance format", "show seedance format", "format details")):
+        fmt_match = re.search(r"(user_format:\d+|builtin:[a-z0-9_]+)", text, re.I)
+        return "get_seedance_format", {
+            "format_id": fmt_match.group(1) if fmt_match else ctx.get("seedance_style_id"),
+        }
+    if any(k in lower for k in (
+        "create seedance format", "new seedance format", "create ugc format",
+        "new motion format", "create a format for", "build a format for",
+    )) or (
+        re.search(r"\b(create|build|make|design)\b.*\b(format|capture style)\b", lower)
+        and any(k in lower for k in ("seedance", "dashboard", "mount", "tripod", "vehicle", "mirror"))
+    ):
+        name_hint = re.sub(
+            r"^(create|build|make|design)\s+(a\s+)?(seedance\s+)?(ugc\s+)?(motion\s+)?format\s+(for\s+)?",
+            "",
+            text,
+            flags=re.I,
+        ).strip()[:80]
+        return "create_seedance_format", {
+            "prompt": text,
+            "name": (name_hint or "Custom Seedance Format").title(),
+            "description": text[:500],
+        }
+    if any(k in lower for k in ("fork seedance format", "duplicate seedance format", "copy seedance format")):
+        fmt_match = re.search(r"(user_format:\d+|builtin:[a-z0-9_]+)", text, re.I)
+        return "fork_seedance_format", {
+            "source_format_id": fmt_match.group(1) if fmt_match else ctx.get("seedance_style_id"),
+        }
+    if "delete seedance format" in lower or "remove seedance format" in lower:
+        fmt_match = re.search(r"(user_format:\d+)", text, re.I)
+        return "delete_seedance_format", {
+            "format_id": fmt_match.group(1) if fmt_match else ctx.get("seedance_style_id"),
+        }
+    if any(k in lower for k in ("preview seedance format", "preview format prompt", "preview motion format")):
+        fmt_match = re.search(r"(user_format:\d+|builtin:[a-z0-9_]+)", text, re.I)
+        return "preview_seedance_format", {
+            "format_id": fmt_match.group(1) if fmt_match else ctx.get("seedance_style_id"),
+        }
+    if any(k in lower for k in ("apply seedance format", "use seedance format")):
+        fmt_match = re.search(r"(user_format:\d+|builtin:[a-z0-9_]+)", text, re.I)
+        return "apply_seedance_format", {
+            "format_id": fmt_match.group(1) if fmt_match else ctx.get("seedance_style_id"),
+        }
+    if any(k in lower for k in ("list seedance styles", "seedance styles")):
+        return "list_seedance_styles", {}
+    if any(k in lower for k in ("create seedance style", "save seedance style")):
+        return "create_seedance_style", {
+            "name": f"{(ctx.get('concept') or 'Custom').strip()[:40]} Style".strip(),
+            "description": (ctx.get("concept") or text)[:260],
+            "clip_duration_s": min(15, max(4, _operator_int(ctx.get("duration_s"), 15))),
+            "walking": True,
+            "camera_lift_s1": True,
+        }
+    if any(k in lower for k in ("fork seedance style", "duplicate seedance style")):
+        sid = str(ctx.get("seedance_style_id") or "walking_selfie_default")
+        return "fork_seedance_style", {"source_style_id": sid}
     if any(k in lower for k in ("caption styles", "subtitle styles", "list captions")):
         return "list_caption_styles", {}
     if any(k in lower for k in ("export jobs", "list exports")):
@@ -5168,8 +6172,6 @@ def _operator_infer_action(
     if "create schedule" in lower or "new schedule" in lower or "schedule daily" in lower:
         return "create_schedule", {"name": "New schedule", "schedule_kind": "daily"}
 
-    att_list = attachments if isinstance(attachments, list) else []
-    has_attachments = bool(att_list)
     if has_attachments:
         att_payload = {"attachments": att_list, "prompt": text}
         if re.search(
@@ -5182,8 +6184,10 @@ def _operator_infer_action(
 
     if any(k in lower for k in ("workflow template", "workflow templates", "list templates")):
         return "list_workflow_templates", {}
-    if "list content format" in lower or "content formats" in lower or "list formats" in lower:
+    if "list content format" in lower or "content formats" in lower:
         return "list_content_formats", {}
+    if "list formats" in lower:
+        return "list_seedance_formats", {}
     if "apply format" in lower or "use format" in lower or "content format" in lower:
         fmt_match = re.search(
             r"(testimonial_3clip|curiosity_product|problem_solution|testimonial|curiosity|problem.solution)",
@@ -5364,7 +6368,11 @@ def _operator_action_generate_script(payload: dict) -> dict:
         raise ValueError("concept required")
     from script_generator import generate_script
 
-    config = generate_script(concept, payload.get("characters"))
+    config = generate_script(
+        concept,
+        payload.get("characters"),
+        humanize=_resolve_humanize_flag(payload),
+    )
     config["ai_model"] = payload.get("ai_model") or "kling_v3"
     config["output_format"] = payload.get("output_format") or "tiktok"
     ms = payload.get("music_selection")
@@ -5451,7 +6459,11 @@ def _operator_action_ugc_run_pipeline(payload: dict) -> dict:
         raise ValueError("concept or plan required")
     from script_generator import generate_script
 
-    config = generate_script(concept, payload.get("characters"))
+    config = generate_script(
+        concept,
+        payload.get("characters"),
+        humanize=_resolve_humanize_flag(payload),
+    )
     config["ai_model"] = payload.get("ai_model") or "kling_v3"
     config["output_format"] = payload.get("output_format") or "tiktok"
     config["concept"] = concept
@@ -5516,6 +6528,9 @@ def _operator_ugc_build_kwargs(payload: dict) -> tuple[str, dict]:
         "plan": payload.get("plan"),
         "seedance_style_id": seedance_style_id,
         "anchor_video_ref": payload.get("anchor_video_ref", True),
+        "aspect_ratio": (
+            payload.get("aspect_ratio") or payload.get("format") or "9:16"
+        ),
     }
 
 
@@ -5671,19 +6686,14 @@ def _operator_action_analyze_scraped(payload: dict) -> dict:
         raise ValueError("scraped content not found")
     prefer_video = bool(payload.get("prefer_video", True))
     from content_analyst import analyze_scraped_content, gemini_available
+    row = _enrich_scraped_row_for_analysis(row)
     try:
         analysis = analyze_scraped_content(row, prefer_video=prefer_video)
     except Exception as exc:
         raise ValueError(f"Analysis failed: {exc}") from exc
     if analysis.get("error") and not analysis.get("hook_type"):
         raise ValueError(analysis.get("error", "Analysis failed"))
-    why = analysis.get("why_it_works") or row.get("why_it_works") or ""
-    db.update_scraped_content(
-        sid,
-        status="analyzed",
-        why_it_works=why if isinstance(why, str) else _json.dumps(why),
-        analysis=analysis,
-    )
+    _persist_analysis_fields(sid, row, analysis)
     updated = db.get_scraped_content(sid)
     return {
         "scraped_content_id": sid,
@@ -5770,11 +6780,20 @@ def _operator_action_creative_score(payload: dict) -> dict:
     script = (payload.get("script") or "").strip()
     if not hook and not script:
         raise ValueError("hook or script required for scoring")
+    client_id = payload.get("client_id")
+    if client_id is not None:
+        try:
+            client_id = int(client_id)
+        except (TypeError, ValueError):
+            client_id = None
     score = _ugc_score_concept(
         hook=hook,
         script=script,
         angle=str(payload.get("angle") or ""),
         niche=str(payload.get("niche") or ""),
+        style=str(payload.get("style") or "ugc_talking_head"),
+        platform=str(payload.get("platform") or payload.get("target_platform") or "tiktok"),
+        client_id=client_id,
     )
     return {"score": score}
 
@@ -6093,6 +7112,192 @@ def _operator_action_create_workflow_from_template(payload: dict) -> dict:
     }
 
 
+_FORMAT_CREATION_GUIDE_PATH = Path(__file__).parent / "FORMAT-CREATION-GUIDE.md"
+_OPERATOR_FORMAT_GUIDE_EXCERPT_MAX = 2800
+
+
+def _operator_format_creation_guide_excerpt(max_chars: int = _OPERATOR_FORMAT_GUIDE_EXCERPT_MAX) -> str:
+    """Load a compact excerpt from FORMAT-CREATION-GUIDE for LLM self-correction."""
+    try:
+        text = _FORMAT_CREATION_GUIDE_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return (
+            "See FORMAT-CREATION-GUIDE.md: define capture_spec, rule_applicability "
+            "(apply_unchanged/adapt/drop/replace), and canonical_block with six required keys."
+        )
+    start = text.find("## When do you need a NEW format?")
+    end = text.find("## Canonical block template")
+    chunk = text[start:end if end > start else start + max_chars].strip()
+    if len(chunk) > max_chars:
+        chunk = chunk[: max_chars - 1].rstrip() + "…"
+    return chunk
+
+
+def _operator_format_validation_hint(message: str) -> str:
+    return f"{message}\n\nFormat creation guide excerpt:\n{_operator_format_creation_guide_excerpt()}"
+
+
+def _operator_extract_seedance_format_body(payload: dict) -> dict:
+    body = payload.get("format") if isinstance(payload.get("format"), dict) else dict(payload)
+    skip = {
+        "format",
+        "format_id",
+        "id",
+        "style_id",
+        "source_format_id",
+        "prompt",
+        "context",
+        "attachments",
+        "section",
+        "s1_section",
+        "placeholder_values",
+        "segment_index",
+        "total_segments",
+        "total_seconds",
+        "duration_s",
+        "num_sections",
+        "concept",
+    }
+    return {k: v for k, v in body.items() if k not in skip and v is not None}
+
+
+def _operator_llm_draft_seedance_format(
+    user_prompt: str,
+    *,
+    name: str = "",
+    description: str = "",
+) -> dict:
+    """Draft validated format JSON when operator receives a conversational create request."""
+    from seedance_format_registry import (
+        CANONICAL_BLOCK_KEYS,
+        CAPTURE_SPEC_KEYS,
+        RULE_APPLICABILITY_KEYS,
+        FormatValidationError,
+        validate_format_payload,
+    )
+
+    guide = _operator_format_creation_guide_excerpt()
+    system = (
+        "You are a Seedance UGC format architect. Output a single JSON object for a user-owned "
+        "Seedance format (not wrapped in a 'format' key). "
+        f"capture_spec keys: {', '.join(CAPTURE_SPEC_KEYS)}. "
+        f"canonical_block keys: {', '.join(CANONICAL_BLOCK_KEYS)}. "
+        f"rule_applicability keys: {', '.join(RULE_APPLICABILITY_KEYS)} "
+        "(apply_unchanged=list of rule numbers, adapt/drop/replace as documented). "
+        "Include placeholders array documenting [BRACKET] tokens used in canonical_block. "
+        "Follow the 8-step FORMAT-CREATION-GUIDE workflow. "
+        "Only invent a new format when capture style or avatar position differs from builtins; "
+        "otherwise suggest a builtin id in description.\n\n"
+        f"Guide excerpt:\n{guide}"
+    )
+    user_body = user_prompt.strip()
+    if name:
+        user_body = f"Format name: {name}\n{user_body}"
+    if description and description not in user_body:
+        user_body = f"Description: {description}\n{user_body}"
+    from script_generator import call_llm
+
+    raw = call_llm(
+        [{"role": "system", "content": system}, {"role": "user", "content": user_body}],
+        json_mode=True,
+    )
+    parsed = _json.loads(raw)
+    if isinstance(parsed.get("format"), dict):
+        parsed = parsed["format"]
+    if name and not (parsed.get("name") or "").strip():
+        parsed["name"] = name
+    if description and not (parsed.get("description") or "").strip():
+        parsed["description"] = description
+    try:
+        return validate_format_payload(parsed)
+    except FormatValidationError as exc:
+        raise ValueError(_operator_format_validation_hint(str(exc))) from exc
+
+
+def _operator_resolve_seedance_format_record(fmt_id: str) -> tuple[str, dict | None]:
+    from seedance_format_registry import format_row_to_api, get_builtin_format, parse_user_format_public_id
+
+    fid = (fmt_id or "").strip()
+    if not fid:
+        return "", None
+    builtin = get_builtin_format(fid)
+    if builtin:
+        return fid, dict(builtin)
+    user_id = parse_user_format_public_id(fid)
+    if user_id is None:
+        return fid, None
+    row = db.get_seedance_user_format(user_id)
+    if not row:
+        return fid, None
+    api = format_row_to_api(row)
+    return api["id"], api
+
+
+def _operator_preview_seedance_format_motion(
+    fmt_id: str,
+    body: dict,
+) -> dict:
+    from seedance_format_registry import (
+        format_row_to_api,
+        get_builtin_format,
+        parse_user_format_public_id,
+        render_format_prompt,
+        section_to_placeholder_values,
+    )
+    from seedance_prompt_builder import preview_prompt_from_section
+
+    placeholder_values = body.get("placeholder_values")
+    if not isinstance(placeholder_values, dict):
+        placeholder_values = section_to_placeholder_values(body.get("section") or body)
+
+    builtin = get_builtin_format(fmt_id)
+    if builtin:
+        linked = (builtin.get("seedance_style_id") or "").strip()
+        section = dict(body.get("section") or {})
+        section.setdefault("placeholder_values", placeholder_values)
+        motion_prompt = preview_prompt_from_section(
+            section,
+            segment_index=int(body.get("segment_index") or 0),
+            total_segments=int(body.get("total_segments") or body.get("num_sections") or 1),
+            total_seconds=int(body.get("total_seconds") or body.get("duration_s") or 15),
+            seedance_style_id=linked or None,
+            s1_section=body.get("s1_section") if isinstance(body.get("s1_section"), dict) else None,
+        )
+        return {
+            "format_id": fmt_id,
+            "motion_prompt": motion_prompt,
+            "seedance_style_id": linked or fmt_id,
+            "char_count": len(motion_prompt),
+        }
+
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        raise ValueError(f"seedance format not found: {fmt_id}")
+    row = db.get_seedance_user_format(user_id)
+    if not row:
+        raise ValueError(f"seedance format not found: {fmt_id}")
+    fmt = format_row_to_api(row)
+    raw_prompt = render_format_prompt(fmt, placeholder_values)
+    motion_prompt = preview_prompt_from_section(
+        {
+            "motion_prompt": raw_prompt,
+            "placeholder_values": placeholder_values,
+            **(body.get("section") or {}),
+        },
+        segment_index=int(body.get("segment_index") or 0),
+        total_segments=int(body.get("total_segments") or body.get("num_sections") or 1),
+        total_seconds=int(body.get("total_seconds") or body.get("duration_s") or 15),
+        seedance_style_id=fmt["id"],
+        s1_section=body.get("s1_section") if isinstance(body.get("s1_section"), dict) else None,
+    )
+    return {
+        "format_id": fmt["id"],
+        "motion_prompt": motion_prompt,
+        "seedance_style_id": fmt["id"],
+        "char_count": len(motion_prompt),
+    }
+
+
 def _operator_action_list_content_formats(_payload: dict) -> dict:
     from content_formats import CONTENT_FORMATS
     return {"formats": CONTENT_FORMATS}
@@ -6134,6 +7339,82 @@ def _operator_action_list_seedance_styles(_payload: dict) -> dict:
     return {"styles": list_seedance_styles()}
 
 
+def _operator_action_create_seedance_style(payload: dict) -> dict:
+    name = (payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("name required")
+    description = (payload.get("description") or "").strip()
+    ref = (payload.get("ref") or "").strip() or None
+    continuation_mode = (payload.get("continuation_mode") or "").strip() or "walking_selfie_full"
+    camera_lift_s1 = bool(payload.get("camera_lift_s1", True))
+    walking = bool(payload.get("walking", True))
+    clip_duration_s = max(4, min(15, int(payload.get("clip_duration_s") or 15)))
+    format_override = (payload.get("format_override") or "").strip() or None
+    prompt_extras = payload.get("prompt_extras") if isinstance(payload.get("prompt_extras"), dict) else {}
+    sid = db.create_seedance_user_style(
+        name=name,
+        description=description,
+        ref=ref,
+        continuation_mode=continuation_mode,
+        camera_lift_s1=camera_lift_s1,
+        walking=walking,
+        clip_duration_s=clip_duration_s,
+        format_override=format_override,
+        prompt_extras=prompt_extras,
+    )
+    from seedance_styles import get_seedance_style
+
+    style = get_seedance_style(f"user:{sid}")
+    return {
+        "style": style,
+        "style_id": style.get("id") if isinstance(style, dict) else f"user:{sid}",
+        "message": f"Saved custom Seedance style '{name}'.",
+    }
+
+
+def _operator_action_fork_seedance_style(payload: dict) -> dict:
+    from seedance_styles import get_seedance_style
+
+    source_style_id = (payload.get("source_style_id") or payload.get("style_id") or "").strip()
+    if not source_style_id:
+        raise ValueError("source_style_id required")
+    source = get_seedance_style(source_style_id)
+    if not source:
+        raise ValueError(f"seedance style not found: {source_style_id}")
+    name = (payload.get("name") or f"{source.get('name', 'Seedance Style')} (Fork)").strip()
+    if not name:
+        raise ValueError("name required")
+    sid = db.create_seedance_user_style(
+        name=name,
+        description=(payload.get("description") or source.get("description") or "").strip(),
+        ref=(payload.get("ref") or source.get("ref") or "").strip() or None,
+        continuation_mode=(
+            payload.get("continuation_mode")
+            or source.get("continuation_mode")
+            or "walking_selfie_full"
+        ),
+        camera_lift_s1=bool(payload.get("camera_lift_s1", source.get("camera_lift_s1", True))),
+        walking=bool(payload.get("walking", source.get("walking", True))),
+        clip_duration_s=max(
+            4,
+            min(15, int(payload.get("clip_duration_s") or source.get("clip_duration_s") or 15)),
+        ),
+        format_override=(payload.get("format_override") or source.get("format_override") or "").strip() or None,
+        prompt_extras=(
+            payload.get("prompt_extras")
+            if isinstance(payload.get("prompt_extras"), dict)
+            else (source.get("prompt_extras") if isinstance(source.get("prompt_extras"), dict) else {})
+        ),
+    )
+    style = get_seedance_style(f"user:{sid}")
+    return {
+        "source_style_id": source_style_id,
+        "style": style,
+        "style_id": style.get("id") if isinstance(style, dict) else f"user:{sid}",
+        "message": f"Forked Seedance style '{source.get('name')}' into '{name}'.",
+    }
+
+
 def _operator_action_preview_seedance_prompt(payload: dict) -> dict:
     from seedance_prompt_builder import preview_prompt_from_section
     section = payload.get("section") if isinstance(payload.get("section"), dict) else {}
@@ -6142,12 +7423,14 @@ def _operator_action_preview_seedance_prompt(payload: dict) -> dict:
     segment_index = int(payload.get("segment_index") or 0)
     total_segments = int(payload.get("total_segments") or payload.get("num_sections") or 3)
     total_seconds = int(payload.get("total_seconds") or payload.get("duration_s") or 45)
+    s1_section = payload.get("s1_section") if isinstance(payload.get("s1_section"), dict) else None
     prompt = preview_prompt_from_section(
         section,
         segment_index=segment_index,
         total_segments=total_segments,
         total_seconds=total_seconds,
         seedance_style_id=payload.get("seedance_style_id"),
+        s1_section=s1_section,
     )
     return {
         "motion_prompt": prompt,
@@ -6186,6 +7469,297 @@ def _operator_action_apply_seedance_style(payload: dict) -> dict:
             "message": f"Studio ready: {style['name']}.",
             "concept": concept,
             "seedance_style_id": style["id"],
+            "duration_s": duration_s,
+            "num_sections": num_sections,
+        },
+    }
+
+
+def _operator_action_list_seedance_formats(_payload: dict) -> dict:
+    from seedance_format_registry import format_row_to_summary, list_builtin_format_summaries
+
+    builtins = list_builtin_format_summaries()
+    users = [format_row_to_summary(row) for row in db.list_seedance_user_formats()]
+    return {
+        "formats": builtins + users,
+        "builtin_count": len(builtins),
+        "user_count": len(users),
+        "message": (
+            f"Found {len(builtins)} built-in and {len(users)} custom Seedance formats. "
+            "Use get_seedance_format for full JSON; create_seedance_format for new formats."
+        ),
+    }
+
+
+def _operator_action_get_seedance_format(payload: dict) -> dict:
+    fmt_id = (
+        payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or ""
+    ).strip()
+    if not fmt_id:
+        raise ValueError("format_id required (builtin:* or user_format:<id>)")
+    resolved_id, fmt = _operator_resolve_seedance_format_record(fmt_id)
+    if not fmt:
+        raise ValueError(f"seedance format not found: {fmt_id}")
+    out = {
+        "format": fmt,
+        "format_id": resolved_id,
+        "source": fmt.get("source") or ("user" if resolved_id.startswith("user_format:") else "builtin"),
+    }
+    if out["source"] == "builtin":
+        out["note"] = (
+            "Built-in formats are summaries; preview_seedance_format uses linked seedance_style_id prompts."
+        )
+    else:
+        out["style_id"] = resolved_id
+    return out
+
+
+def _operator_action_create_seedance_format(payload: dict) -> dict:
+    from seedance_format_registry import FormatValidationError, format_row_to_api, validate_format_payload
+
+    body = _operator_extract_seedance_format_body(payload)
+    if not body.get("canonical_block"):
+        draft_prompt = (
+            (payload.get("prompt") or "").strip()
+            or (body.get("description") or "").strip()
+            or (payload.get("description") or "").strip()
+        )
+        if not draft_prompt:
+            raise ValueError(
+                _operator_format_validation_hint(
+                    "canonical_block required, or provide prompt/description for LLM format draft."
+                )
+            )
+        body = _operator_llm_draft_seedance_format(
+            draft_prompt,
+            name=(body.get("name") or payload.get("name") or "").strip(),
+            description=(body.get("description") or payload.get("description") or "").strip(),
+        )
+    else:
+        try:
+            body = validate_format_payload(body)
+        except FormatValidationError as exc:
+            raise ValueError(_operator_format_validation_hint(str(exc))) from exc
+    fid = db.create_seedance_user_format(**body)
+    row = db.get_seedance_user_format(fid)
+    fmt = format_row_to_api(row)
+    style_id = fmt["id"]
+    return {
+        "format": fmt,
+        "format_id": style_id,
+        "style_id": style_id,
+        "user_format_id": fid,
+        "message": f"Created Seedance format '{fmt['name']}' ({style_id}).",
+    }
+
+
+def _operator_action_update_seedance_format(payload: dict) -> dict:
+    from seedance_format_registry import (
+        FormatValidationError,
+        format_row_to_api,
+        parse_user_format_public_id,
+        validate_format_payload,
+    )
+
+    fmt_id = (
+        payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or ""
+    ).strip()
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        raise ValueError("User formats only; provide user_format:<id>")
+    existing = db.get_seedance_user_format(user_id)
+    if not existing:
+        raise ValueError(f"seedance format not found: {fmt_id}")
+    body = _operator_extract_seedance_format_body(payload)
+    if not body:
+        raise ValueError("No format fields to update")
+    try:
+        validated = validate_format_payload(body, partial=True)
+    except FormatValidationError as exc:
+        raise ValueError(_operator_format_validation_hint(str(exc))) from exc
+    row = db.update_seedance_user_format(user_id, **validated)
+    fmt = format_row_to_api(row)
+    return {
+        "format": fmt,
+        "format_id": fmt["id"],
+        "style_id": fmt["id"],
+        "message": f"Updated Seedance format '{fmt['name']}'.",
+    }
+
+
+def _operator_action_fork_seedance_format(payload: dict) -> dict:
+    from seedance_format_registry import (
+        format_row_to_api,
+        get_builtin_format,
+        parse_user_format_public_id,
+        validate_format_payload,
+    )
+
+    source_id = (
+        payload.get("source_format_id")
+        or payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or ""
+    ).strip()
+    if not source_id:
+        raise ValueError("source_format_id required (user_format:<id> or builtin:<name>)")
+    name = (payload.get("name") or "").strip()
+
+    user_id = parse_user_format_public_id(source_id)
+    if user_id is not None:
+        row = db.get_seedance_user_format(user_id)
+        if not row:
+            raise ValueError(f"seedance format not found: {source_id}")
+        source_fmt = format_row_to_api(row)
+        fork_name = name or f"{source_fmt['name']} (Fork)"
+        fork_body = validate_format_payload(
+            {
+                "name": fork_name,
+                "description": payload.get("description") or source_fmt.get("description") or "",
+                "capture_spec": source_fmt.get("capture_spec") or {},
+                "rule_applicability": source_fmt.get("rule_applicability") or {},
+                "canonical_block": source_fmt.get("canonical_block") or {},
+                "placeholders": source_fmt.get("placeholders") or [],
+                "test_renders_passed": 0,
+                "version": source_fmt.get("version") or "1.0.0",
+                "seedance_style_id": source_fmt.get("seedance_style_id"),
+                "continuation_mode": source_fmt.get("continuation_mode") or "walking_selfie_full",
+                "camera_lift_s1": source_fmt.get("camera_lift_s1", True),
+                "walking": source_fmt.get("walking", True),
+                "clip_duration_s": source_fmt.get("clip_duration_s") or 15,
+            }
+        )
+        fid = db.create_seedance_user_format(**fork_body)
+        fmt = format_row_to_api(db.get_seedance_user_format(fid))
+        return {
+            "source_format_id": source_id,
+            "format": fmt,
+            "format_id": fmt["id"],
+            "style_id": fmt["id"],
+            "message": f"Forked '{source_fmt['name']}' into '{fork_name}' ({fmt['id']}).",
+        }
+
+    builtin = get_builtin_format(source_id)
+    if builtin:
+        raise ValueError(
+            _operator_format_validation_hint(
+                "Built-in formats are read-only summaries without canonical_block. "
+                "Use get_seedance_format for metadata, then create_seedance_format with full JSON."
+            )
+        )
+    raise ValueError(f"seedance format not found: {source_id}")
+
+
+def _operator_action_delete_seedance_format(payload: dict) -> dict:
+    from seedance_format_registry import parse_user_format_public_id
+
+    fmt_id = (
+        payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or ""
+    ).strip()
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        raise ValueError("User formats only; built-in formats cannot be deleted")
+    if not db.delete_seedance_user_format(user_id):
+        raise ValueError(f"seedance format not found: {fmt_id}")
+    return {
+        "ok": True,
+        "format_id": f"user_format:{user_id}",
+        "message": f"Deleted Seedance format user_format:{user_id}.",
+    }
+
+
+def _operator_action_preview_seedance_format(payload: dict) -> dict:
+    fmt_id = (
+        payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or ""
+    ).strip()
+    if not fmt_id:
+        raise ValueError("format_id required")
+    preview = _operator_preview_seedance_format_motion(fmt_id, payload)
+    preview["message"] = f"Preview assembled motion_prompt for {preview['format_id']}."
+    return preview
+
+
+def _operator_action_apply_seedance_format(payload: dict) -> dict:
+    from seedance_format_registry import format_row_to_api, get_builtin_format, parse_user_format_public_id
+    from seedance_styles import get_seedance_style, seedance_sections_for_duration
+
+    fmt_id = (
+        payload.get("format_id")
+        or payload.get("id")
+        or payload.get("style_id")
+        or payload.get("seedance_style_id")
+        or ""
+    ).strip()
+    if not fmt_id:
+        raise ValueError("format_id required (builtin:* or user_format:<id>)")
+
+    user_id = parse_user_format_public_id(fmt_id)
+    fmt = None
+    builtin = None
+    style_id = fmt_id
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is not None:
+        row = db.get_seedance_user_format(user_id)
+        if row:
+            fmt = format_row_to_api(row)
+            style_id = fmt["id"]
+    if fmt is None:
+        builtin = get_builtin_format(fmt_id)
+        if builtin:
+            style_id = (builtin.get("seedance_style_id") or fmt_id).strip()
+        else:
+            raise ValueError(f"seedance format not found: {fmt_id}")
+
+    style = get_seedance_style(style_id)
+    if not style:
+        raise ValueError(f"seedance style not found for format: {style_id}")
+
+    duration_s = int(payload.get("duration_s") or payload.get("total_seconds") or 45)
+    clip = int(
+        (fmt or {}).get("clip_duration_s")
+        or style.get("clip_duration_s")
+        or 15
+    )
+    num_sections = int(payload.get("num_sections") or 0)
+    if num_sections <= 0:
+        num_sections = seedance_sections_for_duration(duration_s, clip)
+    concept = (payload.get("concept") or "").strip()
+    fmt_name = (fmt or builtin or {}).get("name") or style.get("name") or style_id
+
+    return {
+        "format_id": fmt_id,
+        "style": style,
+        "studio_context": {
+            "seedance_style_id": style_id,
+            "avatar_style": payload.get("avatar_style") or "ugc_talking_head",
+            "target_seconds": duration_s,
+            "num_sections": num_sections,
+            "clip_duration_s": clip,
+            "concept": concept,
+        },
+        "message": (
+            f"Applied Seedance format '{fmt_name}' — {num_sections}×{clip}s segments "
+            f"with style {style_id}."
+        ),
+        "navigate": {
+            "path": "/studio",
+            "mode": "build",
+            "message": f"Studio ready: {fmt_name}.",
+            "concept": concept,
+            "seedance_style_id": style_id,
             "duration_s": duration_s,
             "num_sections": num_sections,
         },
@@ -6295,6 +7869,94 @@ def _operator_action_create_workflow_from_brief(payload: dict) -> dict:
         "workflow": wf,
         "message": f"Created workflow '{name}' from your brief.",
         "navigate": {"path": "/workflows", "message": "Review and run your new workflow."},
+    }
+
+
+def _operator_action_create_pipeline_from_brief(payload: dict) -> dict:
+    attachments = payload.get("attachments") or []
+    if not isinstance(attachments, list) or not attachments:
+        raise ValueError("attachments required")
+    prompt = (payload.get("prompt") or "Create a production pipeline graph from this brief.").strip()
+    system = (
+        "You are a UGC pipeline architect. Output JSON only with shape: "
+        '{"name":"","description":"","concept":"","avatar_style":"ugc_talking_head","'
+        'num_sections":3,"auto_edit":true,"sections":[{"script":"","motion_prompt":"","duration_s":15}]}.'
+    )
+    parsed: dict = {}
+    try:
+        raw = _operator_llm_with_attachments(system, prompt, attachments, json_mode=True)
+        maybe = _json.loads(raw)
+        if isinstance(maybe, dict):
+            parsed = maybe
+    except Exception as exc:
+        logger.warning("create_pipeline_from_brief LLM failed: %s", exc)
+    from pipeline_graph_builder import build_pipeline_graph_from_studio_payload
+
+    concept = (parsed.get("concept") or _operator_attachment_context_block(attachments)[:300]).strip()
+    sections = parsed.get("sections") if isinstance(parsed.get("sections"), list) else []
+    graph_input = {
+        "concept": concept,
+        "sections": sections,
+        "avatar_style": parsed.get("avatar_style") or payload.get("avatar_style") or "ugc_talking_head",
+        "num_sections": _operator_int(parsed.get("num_sections"), max(1, len(sections) or 3)),
+        "auto_edit": bool(parsed.get("auto_edit", True)),
+        "music_selection": payload.get("music_selection"),
+        "media_ref_paths": payload.get("media_ref_paths") or [],
+    }
+    graph = build_pipeline_graph_from_studio_payload(graph_input)
+    name = (parsed.get("name") or graph.get("name") or "Brief Pipeline").strip()[:120]
+    description = (parsed.get("description") or "Auto-created from attached brief.").strip()[:500]
+    pid = db.create_pipeline(name=name, graph=graph, description=description)
+    pipe = db.get_pipeline(pid)
+    return {
+        "pipeline": pipe,
+        "pipeline_id": pid,
+        "message": f"Created pipeline '{name}' from your brief.",
+        "navigate": {"path": f"/pipeline?pipeline_id={pid}", "message": "Open and run your new pipeline."},
+    }
+
+
+def _operator_action_create_pipeline_from_studio(payload: dict) -> dict:
+    from pipeline_graph_builder import build_pipeline_graph_from_studio_payload
+
+    concept = (payload.get("concept") or "").strip()
+    sections = payload.get("sections") if isinstance(payload.get("sections"), list) else []
+    num_sections = _operator_int(payload.get("num_sections"), max(1, len(sections) or 3))
+    graph_input = {
+        "concept": concept,
+        "sections": sections,
+        "avatar_style": payload.get("avatar_style") or "ugc_talking_head",
+        "num_sections": num_sections,
+        "auto_edit": bool(payload.get("auto_edit", True)),
+        "music_selection": payload.get("music_selection"),
+        "media_ref_paths": payload.get("media_ref_paths") or [],
+    }
+    graph = build_pipeline_graph_from_studio_payload(graph_input)
+    name = (payload.get("name") or graph.get("name") or "Studio Pipeline").strip()[:120]
+    description = (payload.get("description") or "").strip()[:500]
+    pid = db.create_pipeline(name=name, graph=graph, description=description)
+    return {
+        "pipeline": db.get_pipeline(pid),
+        "pipeline_id": pid,
+        "message": f"Created pipeline '{name}' from studio context.",
+        "navigate": {"path": f"/pipeline?pipeline_id={pid}", "message": "Pipeline graph created from studio context."},
+    }
+
+
+def _operator_action_create_pipeline(payload: dict) -> dict:
+    name = (payload.get("name") or "Operator Pipeline").strip()
+    if not name:
+        raise ValueError("name required")
+    graph = payload.get("graph")
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("edges"), list):
+        raise ValueError("graph with nodes/edges required")
+    description = (payload.get("description") or "").strip()
+    pid = db.create_pipeline(name=name[:120], graph=graph, description=description[:500])
+    return {
+        "pipeline": db.get_pipeline(pid),
+        "pipeline_id": pid,
+        "message": f"Pipeline '{name[:120]}' saved.",
+        "navigate": {"path": f"/pipeline?pipeline_id={pid}", "message": "Pipeline saved. Ready to run."},
     }
 
 
@@ -6644,6 +8306,55 @@ def _operator_action_get_analytics_summary(payload: dict) -> dict:
     }
 
 
+def _operator_action_create_slideshow(payload: dict) -> dict:
+    """Plan + generate IG/TikTok photo slideshow (GPT Image 2 + text overlay)."""
+    import slideshow_generator
+
+    concept = (
+        (payload.get("concept") or payload.get("prompt") or payload.get("message") or "")
+        .strip()
+    )
+    if not concept:
+        raise ValueError("concept or prompt required")
+    ref_path = _ugc_studio_resolve_slideshow_reference_path(payload)
+    ref_url = (payload.get("reference_image_url") or "").strip() or None
+    result = slideshow_generator.generate_slideshow(
+        concept,
+        slide_count=_operator_payload_int(payload, "slide_count", 5),
+        platform=(payload.get("platform") or "ig_carousel"),
+        name=(payload.get("name") or payload.get("slideshow_name") or "").strip() or None,
+        folder_id=payload.get("folder_id"),
+        reference_image_url=ref_url if not ref_path else None,
+        reference_image_path=ref_path,
+        upload_dir=UPLOAD_DIR,
+        repo_root=Path(__file__).parent,
+        humanize=_resolve_humanize_flag(payload),
+    )
+    sid = result["sequence_id"]
+    export_path = result["export_path"]
+    plat = result["export_platform"]
+    ref_note = ""
+    if ref_path or ref_url:
+        ref_note = " Used studio actor/avatar as face reference."
+    return {
+        **result,
+        "slideshow": result,
+        "reference_resolved": bool(ref_path or ref_url),
+        "message": (
+            f"Slideshow sequence #{sid}: {result['generated']}/{result['slide_count']} slides "
+            f"({result['model']}).{ref_note} Export: POST {export_path} "
+            f"body {{\"platform\": \"{plat}\"}}."
+        ),
+        "navigate": {
+            "path": f"/sequences?highlight={sid}",
+            "message": f"Slideshow #{sid} ready — export carousel ZIP from Sequences.",
+        },
+    }
+
+
+_operator_action_generate_carousel_slideshow = _operator_action_create_slideshow
+
+
 def _operator_action_list_sequences(payload: dict) -> dict:
     seqs = db.list_sequences()
     limit = max(1, min(int(payload.get("limit", 30)), 100))
@@ -6754,9 +8465,13 @@ def _operator_action_run_pipeline(payload: dict) -> dict:
     return {
         "pipeline_id": pid,
         "pipeline_run_id": run_id,
+        "run_id": run_id,
         "status": "started",
         "message": f"Pipeline #{pid} run #{run_id} started.",
-        "navigate": {"path": "/pipeline", "message": "Watch progress in Workflow Builder."},
+        "navigate": {
+            "path": f"/pipeline?pipeline_id={pid}",
+            "message": f"Pipeline run started (run #{run_id}). Watch progress in Workflow Builder.",
+        },
     }
 
 
@@ -6797,7 +8512,7 @@ def _operator_action_create_export_job(payload: dict) -> dict:
     if not body.get("creative_id"):
         raise ValueError("creative_id required")
     eid = db.create_export_job(**body)
-    db.update_export_job(eid, status="ready")
+    _queue_export_job(eid, auth.current_user_id() or g.user_id)
     job = db.get_export_job(eid)
     return {
         "export_job": job,
@@ -6875,8 +8590,18 @@ OPERATOR_ACTIONS = {
     "list_content_formats": _operator_action_list_content_formats,
     "apply_content_format": _operator_action_apply_content_format,
     "list_seedance_styles": _operator_action_list_seedance_styles,
+    "create_seedance_style": _operator_action_create_seedance_style,
+    "fork_seedance_style": _operator_action_fork_seedance_style,
     "preview_seedance_prompt": _operator_action_preview_seedance_prompt,
     "apply_seedance_style": _operator_action_apply_seedance_style,
+    "list_seedance_formats": _operator_action_list_seedance_formats,
+    "get_seedance_format": _operator_action_get_seedance_format,
+    "create_seedance_format": _operator_action_create_seedance_format,
+    "update_seedance_format": _operator_action_update_seedance_format,
+    "fork_seedance_format": _operator_action_fork_seedance_format,
+    "delete_seedance_format": _operator_action_delete_seedance_format,
+    "preview_seedance_format": _operator_action_preview_seedance_format,
+    "apply_seedance_format": _operator_action_apply_seedance_format,
     "create_workflow": _operator_action_create_workflow,
     "run_workflow": _operator_action_run_workflow,
     "inspect_episode": _operator_action_inspect_episode,
@@ -6933,7 +8658,12 @@ OPERATOR_ACTIONS = {
     "get_analytics_summary": _operator_action_get_analytics_summary,
     "list_sequences": _operator_action_list_sequences,
     "run_sequence": _operator_action_run_sequence,
+    "create_slideshow": _operator_action_create_slideshow,
+    "generate_carousel_slideshow": _operator_action_generate_carousel_slideshow,
     "list_pipelines": _operator_action_list_pipelines,
+    "create_pipeline": _operator_action_create_pipeline,
+    "create_pipeline_from_brief": _operator_action_create_pipeline_from_brief,
+    "create_pipeline_from_studio": _operator_action_create_pipeline_from_studio,
     "run_pipeline": _operator_action_run_pipeline,
     "list_caption_styles": _operator_action_list_caption_styles,
     "list_export_jobs": _operator_action_list_export_jobs,
@@ -7377,6 +9107,11 @@ def api_music_genres():
     except Exception:
         yt_full = False
         yt_proxies = False
+    try:
+        from tiktok_sounds import tiktok_configured
+        tiktok_on = tiktok_configured()
+    except Exception:
+        tiktok_on = False
     return jsonify({
         "genres": list_genres(),
         "spotify_configured": _spotify_configured(),
@@ -7385,7 +9120,70 @@ def api_music_genres():
         "demo_fallback_available": _demo_fallback_allowed(),
         "youtube_full_enabled": yt_full,
         "youtube_proxies_configured": yt_proxies,
+        "tiktok_configured": tiktok_on,
     })
+
+
+@app.get("/api/music/tiktok/trending")
+def api_music_tiktok_trending():
+    """TikTok FYP trending sounds (requires cookies + GB proxy on disk)."""
+    from tiktok_sounds import fetch_trending, get_cached_trending, list_cached_sounds
+
+    limit = min(int(request.args.get("limit", 5)), 20)
+    refresh = request.args.get("refresh", "").strip().lower() in ("1", "true", "yes")
+    cached = get_cached_trending()
+    if cached and cached.get("items") and not refresh:
+        cached["library"] = list_cached_sounds(limit=20)
+        return jsonify(cached)
+    result = fetch_trending(limit=limit)
+    result["library"] = list_cached_sounds(limit=20)
+    return jsonify(result)
+
+
+@app.get("/api/music/tiktok/library")
+def api_music_tiktok_library():
+    """Cached TikTok sounds with saved title + artist metadata."""
+    from tiktok_sounds import list_cached_sounds, tiktok_configured
+
+    if not tiktok_configured():
+        return jsonify({"ok": False, "items": [], "error": "tiktok_not_configured"}), 503
+    items = list_cached_sounds(limit=min(int(request.args.get("limit", 30)), 50))
+    return jsonify({"ok": bool(items), "items": items})
+
+
+@app.post("/api/music/tiktok/from-url")
+def api_music_tiktok_from_url():
+    """Download TikTok audio + return song title, artist, and music_selection for UGC."""
+    from tiktok_sounds import download_sound_for_ugc, tiktok_configured
+
+    if not tiktok_configured():
+        return jsonify({"ok": False, "error": "tiktok_not_configured"}), 503
+
+    body = request.get_json(force=True, silent=True) or {}
+    url = (body.get("url") or "").strip()
+    if not url or "tiktok.com" not in url:
+        return jsonify({"ok": False, "error": "invalid_tiktok_url"}), 400
+
+    try:
+        duration_s = float(body.get("duration_s", 30))
+    except (TypeError, ValueError):
+        duration_s = 30.0
+
+    feed_hint = body.get("feed_hint") if isinstance(body.get("feed_hint"), dict) else None
+    result = download_sound_for_ugc(url, segment_duration_s=duration_s, feed_hint=feed_hint)
+    if not result.get("ok"):
+        return jsonify(result), 502
+    return jsonify(
+        {
+            "ok": True,
+            "title": result.get("title"),
+            "artist": result.get("artist"),
+            "metadata": result.get("metadata"),
+            "music_selection": result.get("music_selection"),
+            "path": result.get("path"),
+            "size_bytes": result.get("size_bytes"),
+        }
+    )
 
 
 def _resolve_server_video_path(raw: str | None) -> Path | None:
@@ -7677,7 +9475,13 @@ def api_ugc_studio_chat():
     except ImportError:
         call_llm = None
 
-    system = prompt_templates.get_chat_system_prompt()
+    system = prompt_templates.get_chat_system_prompt() + _brand_kit_prompt_suffix()
+    if context:
+        try:
+            ctx_blob = _json.dumps(context, ensure_ascii=False)[:2000]
+            system += f"\n\nStudio context:\n{ctx_blob}"
+        except (TypeError, ValueError):
+            pass
 
     llm_messages = [{"role": "system", "content": system}]
     for m in messages[-10:]:
@@ -7718,6 +9522,7 @@ def api_ugc_studio_chat():
 
 
 @app.post("/api/ugc_studio/ideas")
+@limiter.limit("10/minute")
 def api_ugc_studio_ideas():
     """Generate N video ideas from a prompt."""
     body = request.get_json(force=True, silent=True) or {}
@@ -7735,7 +9540,7 @@ def api_ugc_studio_ideas():
             for i in range(count)
         ]}
 
-    system = prompt_templates.get_ideas_system_prompt(niche, count)
+    system = prompt_templates.get_ideas_system_prompt(niche, count) + _brand_kit_prompt_suffix()
 
     try:
         raw = call_llm(
@@ -7754,6 +9559,7 @@ def api_ugc_studio_ideas():
 
 
 @app.post("/api/ugc_studio/plan")
+@limiter.limit("8/minute")
 def api_ugc_studio_plan():
     """PLAN mode: generate a full storyboard from an idea."""
     body = request.get_json(force=True, silent=True) or {}
@@ -7783,7 +9589,10 @@ def api_ugc_studio_plan():
     sec_duration = max(3, duration_s // num_sections)
 
     if call_llm:
-        system = prompt_templates.get_plan_system_prompt(avatar_style, duration_s, num_sections)
+        system = (
+            prompt_templates.get_plan_system_prompt(avatar_style, duration_s, num_sections)
+            + _brand_kit_prompt_suffix()
+        )
         user_prompt = (
             f"Title: {idea.get('title', 'Untitled')}\n"
             f"Hook: {idea.get('hook', '')}\n"
@@ -7876,12 +9685,25 @@ def api_ugc_studio_regen_section(plan_id, section_id):
 
 
 @app.post("/api/ugc_studio/build")
+@limiter.limit("5/minute")
 def api_ugc_studio_build():
     """BUILD: execute a full plan into a video. Returns SSE stream."""
     body = request.get_json(force=True, silent=True) or {}
     plan = body.get("plan")
     if not plan or not plan.get("sections"):
         return {"error": "plan with sections required"}, 400
+
+    charge_key = (
+        body.get("charge_id")
+        or request.headers.get("Idempotency-Key")
+        or f"ugc-build-{g.user_id}-{_uuid.uuid4().hex[:12]}"
+    )
+    ok, msg, code, extra = _charge_generation_credits(
+        idempotency_key=charge_key,
+        reference_id=str(plan.get("id") or ""),
+    )
+    if not ok:
+        return jsonify({"error": msg, **extra}), code
 
     uid = g.user_id
     music_selection = body.get("music_selection")
@@ -7899,19 +9721,43 @@ def api_ugc_studio_build():
     face_reference = body.get("face_reference")
     face_cutout = body.get("face_cutout")
     auto_face_cutout = body.get("auto_face_cutout")
+    auto_edit = _ugc_studio_bool_flag(body.get("auto_edit"), default=True)
+    aspect_ratio = (
+        body.get("aspect_ratio") or body.get("format") or plan.get("aspect_ratio") or "9:16"
+    ).strip() or "9:16"
     plan_avatar = plan.get("avatar_style", "ugc_talking_head")
     seedance_style_id = (
         body.get("seedance_style_id") or plan.get("seedance_style_id") or ""
     ).strip() or None
-    duration_s = int(
-        body.get("duration_s")
-        or plan.get("target_seconds")
-        or _ugc_default_duration_s(plan_avatar)
-    )
+    clone_id = body.get("clone_id")
+    if clone_id is not None and clone_id != "":
+        try:
+            clone_id = int(clone_id)
+        except (TypeError, ValueError):
+            clone_id = None
+    creative_score = body.get("creative_score")
+    if isinstance(creative_score, str):
+        try:
+            creative_score = _json.loads(creative_score)
+        except (_json.JSONDecodeError, TypeError):
+            creative_score = None
+    plan_section_count = len(plan.get("sections") or [])
+    if plan_section_count > 1:
+        duration_s = max(
+            int(body.get("duration_s") or 0),
+            int(plan.get("target_seconds") or 0),
+            plan_section_count * 15,
+        )
+    else:
+        duration_s = int(
+            body.get("duration_s")
+            or plan.get("target_seconds")
+            or _ugc_default_duration_s(plan_avatar)
+        )
     num_sections = _ugc_resolve_num_sections(
         plan_avatar,
         duration_s,
-        int(body.get("num_sections") or len(plan.get("sections") or []) or 4),
+        int(body.get("num_sections") or plan_section_count or 4),
         seedance_style_id=seedance_style_id,
     )
 
@@ -7938,12 +9784,16 @@ def api_ugc_studio_build():
                 face_reference=face_reference,
                 face_cutout=face_cutout,
                 auto_face_cutout=auto_face_cutout,
+                auto_edit=auto_edit,
                 plan=plan,
                 on_log=on_log,
                 seedance_style_id=seedance_style_id,
+                aspect_ratio=aspect_ratio,
+                clone_id=clone_id,
+                creative_score=creative_score if isinstance(creative_score, dict) else None,
             )
 
-        yield from _ugc_studio_sse_stream(_run)
+        yield from _ugc_studio_sse_stream(_run, user_id=uid)
 
     return app.response_class(
         _generate(),
@@ -7953,12 +9803,25 @@ def api_ugc_studio_build():
 
 
 @app.post("/api/ugc_studio/quick_build")
+@limiter.limit("5/minute")
 def api_ugc_studio_quick_build():
     """BUILD mode: concept → plan → build in one shot. SSE stream."""
     body = request.get_json(force=True, silent=True) or {}
     concept = (body.get("concept") or "").strip()
     if not concept:
         return {"error": "concept required"}, 400
+
+    charge_key = (
+        body.get("charge_id")
+        or request.headers.get("Idempotency-Key")
+        or f"ugc-quick-{g.user_id}-{_uuid.uuid4().hex[:12]}"
+    )
+    ok, msg, code, extra = _charge_generation_credits(
+        idempotency_key=charge_key,
+        reference_id=concept[:64],
+    )
+    if not ok:
+        return jsonify({"error": msg, **extra}), code
 
     avatar_style = body.get("avatar_style", "ugc_talking_head")
     seedance_style_id = (body.get("seedance_style_id") or "").strip() or None
@@ -7983,6 +9846,20 @@ def api_ugc_studio_quick_build():
     face_reference = body.get("face_reference")
     face_cutout = body.get("face_cutout")
     auto_face_cutout = body.get("auto_face_cutout")
+    auto_edit = _ugc_studio_bool_flag(body.get("auto_edit"), default=True)
+    aspect_ratio = (body.get("aspect_ratio") or body.get("format") or "9:16").strip() or "9:16"
+    clone_id = body.get("clone_id")
+    if clone_id is not None and clone_id != "":
+        try:
+            clone_id = int(clone_id)
+        except (TypeError, ValueError):
+            clone_id = None
+    creative_score = body.get("creative_score")
+    if isinstance(creative_score, str):
+        try:
+            creative_score = _json.loads(creative_score)
+        except (_json.JSONDecodeError, TypeError):
+            creative_score = None
     uid = g.user_id
 
     def _generate():
@@ -7997,6 +9874,7 @@ def api_ugc_studio_quick_build():
                 duration_s=duration_s,
                 num_sections=num_sections,
                 music_selection=music_selection,
+                auto_edit=auto_edit,
                 video_model=video_model,
                 image_model=image_model,
                 voice_model=voice_model,
@@ -8010,15 +9888,54 @@ def api_ugc_studio_quick_build():
                 auto_face_cutout=auto_face_cutout,
                 on_log=on_log,
                 seedance_style_id=seedance_style_id,
+                aspect_ratio=aspect_ratio,
+                clone_id=clone_id,
+                creative_score=creative_score if isinstance(creative_score, dict) else None,
             )
 
-        yield from _ugc_studio_sse_stream(_run)
+        yield from _ugc_studio_sse_stream(_run, user_id=uid)
 
     return app.response_class(
         _generate(),
         mimetype="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/ugc_studio/slideshow")
+def api_ugc_studio_slideshow():
+    """Generate IG/TikTok photo slideshow: plan slides, GPT Image 2 images, text overlay, sequence.
+
+    Body: concept (required), slide_count, platform, name, folder_id,
+    avatar_id, actor_id, face_reference_media, reference_avatars, reference_media,
+    reference_image_url (legacy URL/path).
+    """
+    body = request.get_json(force=True, silent=True) or {}
+    concept = (body.get("concept") or body.get("prompt") or "").strip()
+    if not concept:
+        return {"error": "concept required"}, 400
+    try:
+        import slideshow_generator
+
+        ref_path = _ugc_studio_resolve_slideshow_reference_path(body)
+        ref_url = (body.get("reference_image_url") or "").strip() or None
+        result = slideshow_generator.generate_slideshow(
+            concept,
+            slide_count=int(body.get("slide_count") or 5),
+            platform=body.get("platform") or "ig_carousel",
+            name=(body.get("name") or "").strip() or None,
+            folder_id=body.get("folder_id"),
+            reference_image_url=ref_url if not ref_path else None,
+            reference_image_path=ref_path,
+            upload_dir=UPLOAD_DIR,
+            repo_root=Path(__file__).parent,
+        )
+        result["reference_resolved"] = bool(ref_path or ref_url)
+        return jsonify(result), 201
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
+    except Exception as exc:
+        return {"error": str(exc)}, 500
 
 
 @app.post("/api/ugc_studio/batch")
@@ -8078,6 +9995,153 @@ def api_ugc_studio_seedance_styles():
     )
 
 
+@app.get("/api/ugc_studio/formats")
+def api_ugc_studio_list_formats():
+    """List builtin + user Seedance UGC formats (summary fields)."""
+    from seedance_format_registry import format_row_to_summary, list_builtin_format_summaries
+
+    builtins = list_builtin_format_summaries()
+    users = [format_row_to_summary(row) for row in db.list_seedance_user_formats()]
+    return jsonify({"formats": builtins + users})
+
+
+@app.get("/api/ugc_studio/formats/<path:fmt_id>")
+def api_ugc_studio_get_format(fmt_id: str):
+    """Return full format definition (builtin or user-owned)."""
+    from seedance_format_registry import format_row_to_api, get_builtin_format, parse_user_format_public_id
+
+    builtin = get_builtin_format(fmt_id)
+    if builtin:
+        return jsonify({"format": builtin})
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        return jsonify({"error": "Format not found"}), 404
+    row = db.get_seedance_user_format(user_id)
+    if not row:
+        return jsonify({"error": "Format not found"}), 404
+    return jsonify({"format": format_row_to_api(row)})
+
+
+@app.post("/api/ugc_studio/formats")
+def api_ugc_studio_create_format():
+    """Create a user-owned Seedance format."""
+    from seedance_format_registry import FormatValidationError, format_row_to_api, validate_format_payload
+
+    body = request.get_json(silent=True) or {}
+    try:
+        validated = validate_format_payload(body)
+    except FormatValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    fid = db.create_seedance_user_format(**validated)
+    row = db.get_seedance_user_format(fid)
+    return jsonify({"format": format_row_to_api(row)}), 201
+
+
+@app.put("/api/ugc_studio/formats/<path:fmt_id>")
+def api_ugc_studio_update_format(fmt_id: str):
+    """Update a user-owned Seedance format."""
+    from seedance_format_registry import (
+        FormatValidationError,
+        format_row_to_api,
+        parse_user_format_public_id,
+        validate_format_payload,
+    )
+
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        return jsonify({"error": "User formats only; builtin formats are read-only"}), 400
+    existing = db.get_seedance_user_format(user_id)
+    if not existing:
+        return jsonify({"error": "Format not found"}), 404
+    body = request.get_json(silent=True) or {}
+    try:
+        validated = validate_format_payload(body, partial=True)
+    except FormatValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
+    row = db.update_seedance_user_format(user_id, **validated)
+    return jsonify({"format": format_row_to_api(row)})
+
+
+@app.delete("/api/ugc_studio/formats/<path:fmt_id>")
+def api_ugc_studio_delete_format(fmt_id: str):
+    """Delete a user-owned Seedance format."""
+    from seedance_format_registry import parse_user_format_public_id
+
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        return jsonify({"error": "User formats only; builtin formats cannot be deleted"}), 400
+    if not db.delete_seedance_user_format(user_id):
+        return jsonify({"error": "Format not found"}), 404
+    return jsonify({"ok": True, "id": fmt_id})
+
+
+@app.post("/api/ugc_studio/formats/<path:fmt_id>/preview")
+def api_ugc_studio_preview_format(fmt_id: str):
+    """Assemble motion_prompt from canonical_block + placeholder values."""
+    from seedance_format_registry import (
+        format_row_to_api,
+        get_builtin_format,
+        parse_user_format_public_id,
+        render_format_prompt,
+        section_to_placeholder_values,
+    )
+    from seedance_prompt_builder import preview_prompt_from_section
+
+    body = request.get_json(silent=True) or {}
+    placeholder_values = body.get("placeholder_values")
+    if not isinstance(placeholder_values, dict):
+        placeholder_values = section_to_placeholder_values(body.get("section") or body)
+
+    builtin = get_builtin_format(fmt_id)
+    if builtin:
+        linked = (builtin.get("seedance_style_id") or "").strip()
+        section = dict(body.get("section") or {})
+        section.setdefault("placeholder_values", placeholder_values)
+        motion_prompt = preview_prompt_from_section(
+            section,
+            segment_index=int(body.get("segment_index") or 0),
+            total_segments=int(body.get("total_segments") or body.get("num_sections") or 1),
+            total_seconds=int(body.get("total_seconds") or body.get("duration_s") or 15),
+            seedance_style_id=linked or None,
+            s1_section=body.get("s1_section") if isinstance(body.get("s1_section"), dict) else None,
+        )
+        return jsonify(
+            {
+                "format_id": fmt_id,
+                "motion_prompt": motion_prompt,
+                "seedance_style_id": linked,
+            }
+        )
+
+    user_id = parse_user_format_public_id(fmt_id)
+    if user_id is None:
+        return jsonify({"error": "Format not found"}), 404
+    row = db.get_seedance_user_format(user_id)
+    if not row:
+        return jsonify({"error": "Format not found"}), 404
+    fmt = format_row_to_api(row)
+    raw_prompt = render_format_prompt(fmt, placeholder_values)
+    motion_prompt = preview_prompt_from_section(
+        {
+            "motion_prompt": raw_prompt,
+            "placeholder_values": placeholder_values,
+            **(body.get("section") or {}),
+        },
+        segment_index=int(body.get("segment_index") or 0),
+        total_segments=int(body.get("total_segments") or body.get("num_sections") or 1),
+        total_seconds=int(body.get("total_seconds") or body.get("duration_s") or 15),
+        seedance_style_id=fmt["id"],
+        s1_section=body.get("s1_section") if isinstance(body.get("s1_section"), dict) else None,
+    )
+    return jsonify(
+        {
+            "format_id": fmt["id"],
+            "motion_prompt": motion_prompt,
+            "seedance_style_id": fmt["id"],
+        }
+    )
+
+
 # ---------- Virality Pre-Score ----------
 
 def _ugc_score_concept(
@@ -8087,256 +10151,51 @@ def _ugc_score_concept(
     style: str = "ugc_talking_head",
     niche: str = "",
     platform: str = "tiktok",
-    threshold: int = 75,
+    threshold: int | None = None,
+    client_id: int | None = None,
 ) -> dict:
-    if not hook and not script:
-        raise ValueError("hook or script required")
-    from script_generator import call_llm
-    import json as _j
-
-    system = (
-        "You are a viral content scoring engine. Score this UGC concept on a 0-100 scale.\n\n"
-        "Return JSON: hook_score, trend_score, retention_score, brand_score, total_score, "
-        "verdict, top_strength, suggestions (array)."
+    from virality_scoring import score_concept
+    if threshold is None:
+        threshold = _virality_threshold()
+    return score_concept(
+        hook=hook,
+        script=script,
+        angle=angle,
+        style=style,
+        niche=niche,
+        platform=platform,
+        threshold=threshold,
+        client_id=client_id,
     )
-    content = (
-        f"PLATFORM: {platform}\nSTYLE: {style}\n"
-        f"{('NICHE: ' + niche + chr(10)) if niche else ''}"
-        f"ANGLE: {angle}\nHOOK: {hook}\nSCRIPT: {script}"
-    )
-    raw = call_llm(
-        [{"role": "system", "content": system}, {"role": "user", "content": content}],
-        json_mode=True,
-    )
-    result = _j.loads(raw)
-    total = result.get("total_score", 0)
-    if total >= threshold:
-        result["verdict"] = "auto_approve"
-    elif total >= threshold - 15:
-        result["verdict"] = "review"
-    else:
-        result["verdict"] = "rework"
-    return result
 
 
-_URL_TO_AD_MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_URL_TO_AD_FETCH_TIMEOUT = 20
+from url_to_ad_scraper import (
+    CHROME_UA as _URL_TO_AD_CHROME_UA,
+    MAX_IMAGE_BYTES as _URL_TO_AD_MAX_IMAGE_BYTES,
+    FETCH_TIMEOUT as _URL_TO_AD_FETCH_TIMEOUT,
+    extract_page_context as _url_to_ad_extract_page_context,
+    fetch_page_html as _url_to_ad_fetch_page_html,
+    is_likely_homepage_url as _url_to_ad_is_homepage,
+    llm_analyze_product_url as _url_to_ad_llm_analyze,
+    merge_image_scrape as _url_to_ad_merge_image_scrape,
+    scrape_product_images as _url_to_ad_scrape_product_images,
+    validate_public_http_url as _validate_public_http_url,
+    url_host_is_private as _url_host_is_private,
+)
 
 
-def _validate_public_http_url(url: str) -> str:
-    from urllib.parse import urlparse
-
-    url = (url or "").strip()
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("URL must use http or https")
-    if not parsed.netloc:
-        raise ValueError("Invalid URL")
-    host = (parsed.hostname or "").lower()
-    if host in ("localhost",) or host.endswith(".local"):
-        raise ValueError("URL host not allowed")
-    return url
-
-
-def _url_host_is_private(hostname: str) -> bool:
-    """Return True when hostname resolves to a private/reserved address (SSRF guard)."""
-    import ipaddress
-    import socket
-
-    if not hostname:
-        return True
-    try:
-        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+def _url_to_ad_image_magic_is_image(data: bytes) -> bool:
+    if len(data) < 12:
         return False
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-        ):
-            return True
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if data[:3] == b"\xff\xd8\xff":
+        return True
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
     return False
-
-
-def _url_to_ad_absolutize(base_url: str, raw: str) -> str | None:
-    from urllib.parse import urljoin, urlparse
-
-    raw = (raw or "").strip()
-    if not raw or raw.startswith("data:"):
-        return None
-    if raw.startswith("//"):
-        parsed_base = urlparse(base_url)
-        raw = f"{parsed_base.scheme}:{raw}"
-    if not raw.startswith("http"):
-        raw = urljoin(base_url, raw)
-    parsed = urlparse(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
-    return raw
-
-
-def _url_to_ad_meta_images(html: str, base_url: str) -> list[str]:
-    from urllib.parse import unquote
-
-    found: list[str] = []
-    patterns = [
-        r'<meta[^>]+property=["\']og:image(?::secure_url)?["\'][^>]+content=["\']([^"\']+)',
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url)?["\']',
-        r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)',
-        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']',
-        r'<link[^>]+rel=["\']image_src["\'][^>]+href=["\']([^"\']+)',
-    ]
-    for pat in patterns:
-        for m in re.finditer(pat, html, re.IGNORECASE):
-            u = _url_to_ad_absolutize(base_url, unquote(m.group(1)))
-            if u:
-                found.append(u)
-    return found
-
-
-def _url_to_ad_jsonld_images(html: str, base_url: str) -> list[str]:
-    found: list[str] = []
-
-    def _walk(obj) -> None:
-        if isinstance(obj, dict):
-            for key in ("image", "logo", "thumbnailUrl", "contentUrl"):
-                val = obj.get(key)
-                if isinstance(val, str):
-                    u = _url_to_ad_absolutize(base_url, val)
-                    if u:
-                        found.append(u)
-                elif isinstance(val, list):
-                    for item in val:
-                        if isinstance(item, str):
-                            u = _url_to_ad_absolutize(base_url, item)
-                            if u:
-                                found.append(u)
-                        elif isinstance(item, dict):
-                            u = _url_to_ad_absolutize(
-                                base_url,
-                                item.get("url") or item.get("@id") or "",
-                            )
-                            if u:
-                                found.append(u)
-            t = obj.get("@type") or obj.get("type")
-            if t in ("Product", "Offer", "ImageObject") or (
-                isinstance(t, list) and any(x in ("Product", "Offer", "ImageObject") for x in t)
-            ):
-                _walk({k: v for k, v in obj.items() if k not in ("@type", "type")})
-            for v in obj.values():
-                if isinstance(v, (dict, list)):
-                    _walk(v)
-        elif isinstance(obj, list):
-            for item in obj:
-                _walk(item)
-
-    for m in re.finditer(
-        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
-        html,
-        re.DOTALL | re.IGNORECASE,
-    ):
-        try:
-            data = _json.loads(m.group(1))
-        except (_json.JSONDecodeError, TypeError):
-            continue
-        _walk(data)
-    return found
-
-
-def _url_to_ad_img_tag_images(html: str, base_url: str) -> list[str]:
-    """Collect candidate <img> src URLs, preferring product-like and larger dimensions."""
-    candidates: list[tuple[int, str]] = []
-    for m in re.finditer(r"<img\b[^>]*>", html, re.IGNORECASE):
-        tag = m.group(0)
-        src_m = re.search(r'\bsrc=["\']([^"\']+)["\']', tag, re.IGNORECASE)
-        if not src_m:
-            src_m = re.search(
-                r'\bdata-src=["\']([^"\']+)["\']', tag, re.IGNORECASE
-            )
-        if not src_m:
-            continue
-        u = _url_to_ad_absolutize(base_url, src_m.group(1))
-        if not u:
-            continue
-        lower = tag.lower()
-        score = 0
-        if any(k in lower for k in ("product", "hero", "gallery", "main", "featured")):
-            score += 50
-        dims: list[int] = []
-        for attr in ("width", "height"):
-            dm = re.search(rf'\b{attr}=["\']?(\d{{3,}})', lower)
-            if dm:
-                dims.append(int(dm.group(1)))
-        if dims:
-            score += min(max(dims), 800)
-        if any(x in u.lower() for x in ("sprite", "icon", "logo", "avatar", "pixel", "1x1")):
-            score -= 40
-        candidates.append((score, u))
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return [u for _, u in candidates]
-
-
-def _url_to_ad_scrape_product_images(page_url: str) -> dict:
-    """Fetch product page HTML and extract product image URLs."""
-    import requests as _req
-    from urllib.parse import urlparse
-
-    page_url = _validate_public_http_url(page_url)
-    host = urlparse(page_url).hostname or ""
-    if _url_host_is_private(host):
-        return {"product_image_url": None, "product_images": [], "scrape_error": "URL host not allowed"}
-
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (compatible; InfiniteUGC/1.0; +https://infiniteugc.io)"
-        ),
-        "Accept": "text/html,application/xhtml+xml",
-    }
-    try:
-        resp = _req.get(page_url, headers=headers, timeout=_URL_TO_AD_FETCH_TIMEOUT, allow_redirects=True)
-        resp.raise_for_status()
-        if "html" not in (resp.headers.get("Content-Type") or "").lower():
-            return {"product_image_url": None, "product_images": [], "scrape_error": "Not an HTML page"}
-        html = resp.text[:2_000_000]
-        final_url = resp.url or page_url
-    except Exception as exc:
-        return {"product_image_url": None, "product_images": [], "scrape_error": str(exc)[:200]}
-
-    ordered: list[str] = []
-    seen: set[str] = set()
-    for group in (
-        _url_to_ad_meta_images(html, final_url),
-        _url_to_ad_jsonld_images(html, final_url),
-        _url_to_ad_img_tag_images(html, final_url),
-    ):
-        for u in group:
-            if u not in seen:
-                seen.add(u)
-                ordered.append(u)
-
-    return {
-        "product_image_url": ordered[0] if ordered else None,
-        "product_images": ordered[:12],
-    }
-
-
-def _url_to_ad_merge_image_scrape(analysis: dict, page_url: str) -> dict:
-    scrape = _url_to_ad_scrape_product_images(page_url)
-    out = dict(analysis)
-    if scrape.get("product_image_url"):
-        out["product_image_url"] = scrape["product_image_url"]
-    if scrape.get("product_images"):
-        out["product_images"] = scrape["product_images"]
-    if scrape.get("scrape_error") and not out.get("product_image_url"):
-        out["image_scrape_note"] = scrape["scrape_error"]
-    return out
 
 
 def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> dict:
@@ -8349,7 +10208,13 @@ def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> d
     if _url_host_is_private(host):
         raise ValueError("Image URL host not allowed")
 
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; InfiniteUGC/1.0)"}
+    headers = {
+        "User-Agent": _URL_TO_AD_CHROME_UA,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    if source_page:
+        headers["Referer"] = source_page
+
     resp = _req.get(
         image_url,
         headers=headers,
@@ -8359,8 +10224,6 @@ def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> d
     )
     resp.raise_for_status()
     ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    if ctype and not ctype.startswith("image/"):
-        raise ValueError(f"URL is not an image ({ctype})")
 
     chunks: list[bytes] = []
     total = 0
@@ -8374,6 +10237,20 @@ def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> d
     raw = b"".join(chunks)
     if len(raw) < 500:
         raise ValueError("Downloaded image too small")
+
+    if ctype and not ctype.startswith("image/"):
+        path_ext = Path(urlparse(resp.url or image_url).path).suffix.lower()
+        if not _url_to_ad_image_magic_is_image(raw) and path_ext not in (
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".webp",
+            ".gif",
+            ".avif",
+        ):
+            raise ValueError(f"URL is not an image ({ctype or 'unknown type'})")
+        if _url_to_ad_image_magic_is_image(raw) and not ctype.startswith("image/"):
+            ctype = "image/jpeg"
 
     ext = ".jpg"
     if "png" in ctype:
@@ -8407,23 +10284,147 @@ def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> d
     }
 
 
-def _url_to_ad_analysis(url: str) -> dict:
+def _product_needs_tripod(analysis: dict) -> bool:
+    """Heuristic: two-handed demo / eating / skincare → tripod (Rule 61)."""
+    blob = _json.dumps(
+        {k: analysis.get(k) for k in ("product_name", "product_description", "key_benefits")},
+        ensure_ascii=False,
+    ).lower()
+    triggers = (
+        "skincare", "makeup", "eat", "food", "cook", "apply", "cream", "serum",
+        "unbox", "demo", "laptop", "saas", "software", "app",
+    )
+    return any(t in blob for t in triggers)
+
+
+def _url_to_ad_generate_seedance_prompt(analysis: dict) -> str:
+    """Build a Seedance-ready UGC video prompt from product URL research."""
+    from clone_reel import _load_seedance_skill
     from script_generator import _llm
-    prompt = (
-        f"Analyze this product URL and generate ad creative suggestions.\nURL: {url}\n"
-        "Return valid JSON: product_name, product_description, target_audience, "
-        "key_benefits, pain_points, hooks, suggested_cta, suggested_platforms."
+    from seedance_prompt_builder import _format_mode_from_style, ensure_guardrails
+    from seedance_styles import resolve_seedance_style
+
+    style_id = "b2b_desk_demo" if "saas" in _json.dumps(analysis, ensure_ascii=False).lower() else (
+        "tripod_seated" if _product_needs_tripod(analysis) else None
     )
-    result = _llm(
+    format_mode = _format_mode_from_style(resolve_seedance_style(style_id))
+    format_hint = (
+        "b2b_desk_demo tripod 3/4 desk + laptop UI shapes"
+        if format_mode == "b2b"
+        else (
+            "tripod_seated tabletop format"
+            if format_mode == "tripod"
+            else "walking selfie with low-angle S1 phone lift"
+        )
+    )
+
+    skill = _load_seedance_skill()
+    skill_excerpt = skill[:80_000] if skill else ""
+    product_json = _json.dumps(
+        {
+            k: analysis.get(k)
+            for k in (
+                "product_name",
+                "product_description",
+                "target_audience",
+                "key_benefits",
+                "pain_points",
+                "hooks",
+                "suggested_cta",
+                "competitor_angles",
+            )
+            if analysis.get(k)
+        },
+        ensure_ascii=False,
+    )[:6000]
+    prompt = f"""Using the product research JSON below, write ONE final Seedance 2.0 UGC video
+generation prompt (~15 seconds, segment 1 — {format_hint}).
+
+PRODUCT RESEARCH:
+{product_json}
+
+SEEDANCE SKILL (SKILL v3 — mandatory verbatim blocks, full checklist):
+{skill_excerpt}
+
+Rules:
+- Output ONLY the prompt as one continuous prose block — no markdown, no headers, no product analysis.
+- MUST open ONCE with: UGC creator, iPhone handheld, real person on iPhone.
+- Match SKILL v3: Rules 27 environmental life, 32 skin-oil lighting, 59 anti-slick hair, 63 single-take, four ambient sounds.
+- Rule 62: max 2 hand actions per beat. Rule 9: no TTS-breaker words. Rule 58: no hair-touch in walking format.
+- B2B/SaaS: renderable UI row shapes on laptop, never dashboard/chart language (Rule 12).
+- Dialogue: conversational friend-talk (not ad copy); weave the strongest hook from research.
+- Include full voice direction + realism guardrails + final spec + 9:16 vertical.
+"""
+    raw = _llm(
         prompt,
-        system="Expert performance marketer. Return ONLY valid JSON.",
+        system=(
+            "You are a Seedance UGC prompt engineer. Output ONLY the final generation prompt — "
+            "never a breakdown, bullet list, or JSON. Follow the Seedance UGC skill v3 exactly."
+        ),
     )
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:\w+)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return ensure_guardrails(text.strip(), format_mode=format_mode)
+
+
+def _url_to_ad_analysis(url: str) -> dict:
+    if _url_to_ad_is_homepage(url):
+        return {
+            "error": "homepage_url",
+            "message": (
+                "That link looks like a store homepage. Paste a direct product page URL "
+                "(e.g. a specific protein powder or SKU page), not the main site."
+            ),
+            "url": url,
+        }
+
+    page_ctx: dict = {}
     try:
-        analysis = _json.loads(result)
-    except (_json.JSONDecodeError, TypeError):
-        analysis = {"error": "Failed to analyze URL", "url": url}
-    if analysis.get("error"):
-        return analysis
+        fetch, _ = _url_to_ad_fetch_page_html(url)
+        if fetch.html:
+            page_ctx = _url_to_ad_extract_page_context(
+                fetch.html, fetch.final_url or url
+            )
+    except Exception as exc:
+        logger.warning("url-to-ad page context scrape failed: %s", str(exc)[:200])
+
+    try:
+        analysis = _url_to_ad_llm_analyze(url, page_ctx)
+    except RuntimeError as exc:
+        return {
+            "error": "llm_unavailable",
+            "message": str(exc),
+            "url": url,
+        }
+    except ValueError as exc:
+        return {
+            "error": "parse_failed",
+            "message": f"Could not parse AI response: {exc}",
+            "url": url,
+        }
+    except Exception as exc:
+        logger.exception("url-to-ad LLM failed")
+        return {
+            "error": "analysis_failed",
+            "message": str(exc)[:300],
+            "url": url,
+        }
+
+    if not (analysis.get("product_name") or "").strip():
+        analysis["product_name"] = (
+            page_ctx.get("jsonld_name")
+            or page_ctx.get("og_title")
+            or page_ctx.get("h1")
+            or page_ctx.get("title")
+            or "Product"
+        )
+    try:
+        analysis["seedance_prompt"] = _url_to_ad_generate_seedance_prompt(analysis)
+    except Exception as exc:
+        logger.warning("url-to-ad seedance prompt failed: %s", exc)
+        analysis["seedance_prompt"] = ""
     return _url_to_ad_merge_image_scrape(analysis, url)
 
 
@@ -8437,6 +10438,15 @@ def api_ugc_studio_score():
     if not hook and not script:
         return {"error": "hook or script required"}, 400
     try:
+        from script_generator import llm_available
+        if not llm_available():
+            return {"error": "LLM not available"}, 503
+        client_id = body.get("client_id")
+        if client_id is not None:
+            try:
+                client_id = int(client_id)
+            except (TypeError, ValueError):
+                client_id = None
         result = _ugc_score_concept(
             hook=hook,
             script=script,
@@ -8444,10 +10454,11 @@ def api_ugc_studio_score():
             style=body.get("style", "ugc_talking_head"),
             niche=body.get("niche", ""),
             platform=body.get("target_platform", "tiktok"),
-            threshold=int(body.get("threshold", 75)),
+            threshold=int(body.get("threshold", _virality_threshold())),
+            client_id=client_id,
         )
         return jsonify(result)
-    except ImportError:
+    except RuntimeError:
         return {"error": "LLM not available"}, 503
     except Exception as exc:
         return {"error": f"Scoring failed: {exc}"}, 500
@@ -8463,7 +10474,7 @@ def api_ugc_studio_score_batch():
     """
     body = request.get_json(force=True, silent=True) or {}
     items = body.get("items", [])
-    threshold = int(body.get("threshold", 75))
+    threshold = int(body.get("threshold", _virality_threshold()))
 
     if not items:
         return {"error": "items array required"}, 400
@@ -8471,53 +10482,25 @@ def api_ugc_studio_score_batch():
         return {"error": "max 20 items per batch"}, 400
 
     try:
-        from script_generator import call_llm
-        import json as _j
-    except ImportError:
-        return {"error": "LLM not available"}, 503
-
-    system = (
-        "Score each UGC concept for virality (0-100). "
-        "Return JSON: {\"scores\": [{\"idx\": 0, \"hook_score\": N, \"trend_score\": N, "
-        "\"retention_score\": N, \"brand_score\": N, \"total_score\": N "
-        "(weighted: hook 35%, retention 30%, trend 20%, brand 15%), "
-        "\"suggestion\": \"one-line improvement\"}]}.\n\n"
-        "SCORING: hook (pattern interrupt power), trend (current format alignment), "
-        "retention (will they watch to end?), brand (authentic human feel)."
-    )
-
-    items_text = "\n".join(
-        f"[{i}] Hook: {it.get('hook', '')} | Script: {it.get('script', '')[:200]} | "
-        f"Angle: {it.get('angle', '')} | Style: {it.get('style', 'ugc')}"
-        for i, it in enumerate(items)
-    )
-
-    try:
-        raw = call_llm(
-            [{"role": "system", "content": system},
-             {"role": "user", "content": items_text}],
-            json_mode=True,
-        )
-        parsed = _j.loads(raw)
-        scores = parsed.get("scores", [])
-        # Sort by total_score descending, add verdicts
-        scores.sort(key=lambda x: x.get("total_score", 0), reverse=True)
-        auto_approved = 0
-        for rank, s in enumerate(scores, 1):
-            s["rank"] = rank
-            total = s.get("total_score", 0)
-            if total >= threshold:
-                s["verdict"] = "auto_approve"
-                auto_approved += 1
-            elif total >= threshold - 15:
-                s["verdict"] = "review"
-            else:
-                s["verdict"] = "rework"
+        from script_generator import llm_available
+        from virality_scoring import score_concept_batch
+        if not llm_available():
+            return {"error": "LLM not available"}, 503
+        client_id = body.get("client_id")
+        if client_id is not None:
+            try:
+                client_id = int(client_id)
+            except (TypeError, ValueError):
+                client_id = None
+        scores = score_concept_batch(items, threshold=threshold, client_id=client_id)
+        auto_approved = sum(1 for s in scores if s.get("verdict") == "auto_approve")
         return jsonify({
             "results": scores,
             "auto_approved": auto_approved,
             "needs_review": len(scores) - auto_approved,
         })
+    except RuntimeError:
+        return {"error": "LLM not available"}, 503
     except Exception as exc:
         return {"error": f"Batch scoring failed: {exc}"}, 500
 
@@ -8763,29 +10746,92 @@ def api_generate_avatar_batch():
 
 @app.get("/api/avatars/img/<filename>")
 def api_serve_avatar(filename):
-    """Serve a generated or uploaded avatar image.
+    """Serve a generated, uploaded, or built-in avatar image.
 
     Auth: global gate accepts Bearer header or ?access_token= (for <img> tags).
     """
-    safe = Path(filename).name
-    if safe != filename or ".." in filename:
-        return {"error": "invalid filename"}, 400
-    filepath = AVATARS_DIR / safe
-    if not filepath.exists() or not filepath.is_file():
+    filepath = _resolve_avatar_filepath(filename)
+    if not filepath:
         return {"error": "not found"}, 404
-    return send_file(str(filepath), mimetype=_avatar_mimetype(safe))
+    return send_file(str(filepath), mimetype=_avatar_mimetype(filepath.name))
+
+
+@app.get("/api/avatars/builtin")
+def api_list_builtin_avatars():
+    """List built-in actor face refs (public read; separate from user library)."""
+    try:
+        import builtin_actors as _ba
+        actors = _ba.list_builtin_actors()
+    except Exception as exc:
+        logger.exception("avatars.builtin_list_failed")
+        return jsonify({"error": str(exc)}), 500
+    return jsonify({"actors": actors, "count": len(actors)})
+
+
+@app.post("/api/admin/actors/seed-from-pinterest")
+@require_superadmin
+def api_admin_seed_builtin_from_pinterest():
+    """Super-admin: seed built-in portraits from curated Pinterest JSON."""
+    body = request.get_json(force=True, silent=True) or {}
+    merge_existing = body.get("merge_existing", True)
+    female_count = body.get("female_count")
+    male_count = body.get("male_count")
+    try:
+        import builtin_actors as _ba
+        result = _ba.seed_from_pinterest_curated(
+            merge_existing=bool(merge_existing),
+            female_count=int(female_count) if female_count is not None else None,
+            male_count=int(male_count) if male_count is not None else None,
+        )
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("admin.seed_builtin_pinterest_failed")
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/admin/actors/seed-from-pexels")
+@require_superadmin
+def api_admin_seed_builtin_actors():
+    """Super-admin: seed built-in portraits from Pexels API (120s cooldown)."""
+    body = request.get_json(force=True, silent=True) or {}
+    female_count = body.get("female_count", 12)
+    male_count = body.get("male_count", 12)
+    merge_existing = body.get("merge_existing", True)
+    try:
+        import builtin_actors as _ba
+        result = _ba.seed_from_pexels(
+            os.environ.get("PEXELS_API_KEY", ""),
+            female_count=int(female_count),
+            male_count=int(male_count),
+            merge_existing=bool(merge_existing),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 429
+    except Exception as exc:
+        logger.exception("admin.seed_builtin_actors_failed")
+        return jsonify({"error": str(exc)}), 500
+    return jsonify(result)
 
 
 @app.get("/api/avatars/generated")
 @require_auth
 def api_list_generated_avatars():
-    """List all actor library images (AI-generated and uploaded)."""
+    """List user actor library images (AI-generated and uploaded; excludes built-in)."""
     avatars = []
     for f in _list_avatar_files():
+        if f.name.startswith("bi_"):
+            continue
         avatars.append({
             "id": f.stem,
             "url": f"/api/avatars/img/{f.name}",
             "filename": f.name,
+            "source": "upload",
         })
     return jsonify(avatars)
 
@@ -9126,7 +11172,8 @@ def api_upload_library_image():
 @app.put("/api/library/images/<int:img_id>/move")
 def api_move_library_image(img_id):
     body = request.get_json(force=True, silent=True) or {}
-    db.move_library_image(img_id, body.get("folder_id"))
+    if not db.move_library_image(img_id, body.get("folder_id")):
+        return {"error": "not found"}, 404
     return {"ok": True}
 
 
@@ -9368,6 +11415,7 @@ def api_sequence_generate_images(sid):
 
 # Platform carousel size presets
 CAROUSEL_PRESETS = {
+    "ig_carousel": {"width": 1080, "height": 1350, "label": "Instagram carousel (4:5)"},
     "meta": {"width": 1080, "height": 1080, "label": "Meta / Instagram (1:1)"},
     "meta_story": {"width": 1080, "height": 1920, "label": "Meta Story (9:16)"},
     "tiktok": {"width": 1080, "height": 1920, "label": "TikTok (9:16)"},
@@ -9962,15 +12010,46 @@ def _creative_content_blob(creative: dict) -> tuple[str, str, str]:
     return hook, script, title
 
 
+def _persist_higgsfield_from_report(eid: int, final_path: Path) -> None:
+    """Load virality_report.json from episode dir into config.higgsfield_score."""
+    try:
+        ep_dir = Path(final_path).parent
+        report_path = ep_dir / "virality_report.json"
+        if not report_path.exists():
+            return
+        from virality_scoring.verdict import normalize_higgsfield_overall
+        raw = _json.loads(report_path.read_text(encoding="utf-8"))
+        overall = normalize_higgsfield_overall(raw.get("overall_score"))
+        hf = {
+            "overall_score": overall,
+            "hook_strength": raw.get("hook_strength"),
+            "sustain_score": raw.get("sustain_score"),
+            "distraction_risk": raw.get("distraction_risk"),
+            "peak_attention_sec": raw.get("peak_attention_sec"),
+        }
+        ep = db.get_episode(eid)
+        if not ep:
+            return
+        cfg = dict(ep.get("config") or {})
+        prescore = cfg.get("virality_score") or cfg.get("creative_score") or {}
+        from virality_scoring.verdict import gate_total
+        pre_total = gate_total(prescore)
+        hf["prescore_delta"] = round(overall - pre_total, 1) if pre_total else None
+        cfg["higgsfield_score"] = hf
+        db.update_episode_config(eid, cfg)
+    except Exception as exc:
+        logger.warning("higgsfield.persist.failed episode_id=%s error=%s", eid, str(exc)[:200])
+
+
 def _resolve_mark_reason(body: dict, creative_score: dict | None,
                          perf: dict | None) -> tuple[str, float]:
+    from virality_scoring.verdict import gate_total
     if body.get("mark_reason"):
         reason = str(body["mark_reason"])
-        score = float(body.get("winning_score") or creative_score.get("total_score", 0)
-                 if creative_score else 0)
+        score = float(body.get("winning_score") or gate_total(creative_score))
         return reason, score
-    if creative_score and float(creative_score.get("total_score", 0)) >= db.WINNING_SCORE_THRESHOLD:
-        return "creative_score", float(creative_score["total_score"])
+    if creative_score and gate_total(creative_score) >= db.WINNING_SCORE_THRESHOLD:
+        return "creative_score", gate_total(creative_score)
     if db.performance_qualifies_as_winner(perf):
         perf_score = max(
             float(perf.get("roas") or 0) * 10,
@@ -10387,42 +12466,21 @@ def api_detect_winning_candidates():
 @app.post("/api/url-to-ad")
 @limiter.limit("5/minute")
 def api_url_to_ad():
-    """Scrape a product URL and generate ad creative suggestions."""
+    """Scrape a product URL; return Seedance generation prompt + optional research breakdown."""
     body = request.get_json(force=True, silent=True) or {}
-    url = body.get("url", "").strip()
-    if not url:
+    raw_url = (body.get("url") or "").strip()
+    if not raw_url:
         return {"error": "url required"}, 400
     try:
-        _validate_public_http_url(url)
+        url = _validate_public_http_url(raw_url)
     except ValueError as exc:
         return {"error": str(exc)}, 400
 
-    from script_generator import _llm
-    prompt = f"""Analyze this product URL and generate ad creative suggestions.
-
-URL: {url}
-
-Research the product from the URL and generate:
-1. product_name: the product name
-2. product_description: 1-2 sentence description
-3. target_audience: who this product is for
-4. key_benefits: top 3 benefits (array of strings)
-5. pain_points: top 3 pain points this solves (array of strings)
-6. hooks: 5 different ad hook openings (array of objects with type, hook_text, full_script)
-7. suggested_cta: best call-to-action text
-8. suggested_platforms: which platforms to run ads on (array)
-9. competitor_angles: 3 competitive positioning angles
-
-Return valid JSON object only."""
-    result = _llm(prompt, system="You are an expert performance marketer and "
-                  "product analyst. Return ONLY valid JSON, no markdown.")
-    try:
-        analysis = _json.loads(result)
-    except (_json.JSONDecodeError, TypeError):
-        analysis = {"error": "Failed to analyze URL", "url": url}
-    if not analysis.get("error"):
-        analysis = _url_to_ad_merge_image_scrape(analysis, url)
-    return jsonify(analysis)
+    result = _url_to_ad_analysis(url)
+    if result.get("error"):
+        msg = result.get("message") or result.get("error")
+        return jsonify({**result, "error": msg}), 422
+    return jsonify(result)
 
 
 @app.post("/api/url-to-ad/import-image")
@@ -10492,7 +12550,7 @@ def api_clone_reel_analyze():
     elif result.get("error") == "url or video file required":
         status = 400
     elif "instagram_cookies" in err or "require instagram_cookies" in err:
-        status = 502
+        status = 422
     elif any(
         x in err
         for x in (
@@ -10502,17 +12560,21 @@ def api_clone_reel_analyze():
             "instagram video url resolved but download",
             "instagram reel download",
             "instagram requires login",
+            "instagram blocked download",
+            "no residential proxy configured",
             "refresh instagram_cookies",
+            "last attempts:",
             "yt-dlp",
         )
     ):
-        status = 502
+        status = 422
     elif any(
         x in err
         for x in (
             "could not download",
             "instagram",
             "tiktok",
+            "youtube",
             "invalid url",
             "upload the",
             "timed out",
@@ -10524,9 +12586,101 @@ def api_clone_reel_analyze():
     elif "deconstruction failed" in err or "seedance prompt generation failed" in err:
         status = 502
     else:
-        # Unknown client/input errors — not service outage (avoid misleading 503).
-        status = 502
+        status = 422
+    if status == 502:
+        logger.error(
+            "clone_reel analyze 502 user_id=%s error=%s",
+            getattr(g, "user_id", 0),
+            result.get("error"),
+        )
     return jsonify(result), status
+
+
+@app.post("/api/clone-reel/templatize")
+@limiter.limit("8/minute")
+def api_clone_reel_templatize():
+    """Turn clone-reel analysis + Seedance prompt into a saved user Seedance format."""
+    from clone_reel import clone_reel_templatize_prompt
+    from seedance_format_registry import FormatValidationError, format_row_to_api, validate_format_payload
+
+    body = request.get_json(silent=True) or {}
+    name = (body.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "error": "name is required"}), 400
+
+    analysis = (body.get("analysis") or "").strip()
+    seedance_prompt = (body.get("seedance_prompt") or "").strip()
+    sections = body.get("sections") if isinstance(body.get("sections"), list) else None
+    ugc_format = body.get("ugc_format") if isinstance(body.get("ugc_format"), dict) else None
+    viral_analysis = (
+        body.get("viral_analysis") if isinstance(body.get("viral_analysis"), dict) else None
+    )
+    source_url = (body.get("source_url") or "").strip()
+
+    if not analysis and not seedance_prompt and not sections:
+        return jsonify(
+            {
+                "ok": False,
+                "error": "Clone reel analysis or Seedance prompt required — run Clone reel first",
+            }
+        ), 400
+
+    user_prompt = clone_reel_templatize_prompt(
+        name=name,
+        analysis=analysis,
+        seedance_prompt=seedance_prompt,
+        sections=sections,
+        ugc_format=ugc_format,
+        viral_analysis=viral_analysis,
+        source_url=source_url,
+    )
+    description = (body.get("description") or "").strip()
+    if not description:
+        bits = ["Saved from Clone Reel"]
+        if ugc_format and ugc_format.get("format_id"):
+            bits.append(f"detected: {ugc_format['format_id']}")
+        if source_url:
+            bits.append(source_url[:200])
+        description = " · ".join(bits)
+
+    try:
+        validated = _operator_llm_draft_seedance_format(
+            user_prompt,
+            name=name,
+            description=description,
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception:
+        logger.exception("clone_reel templatize LLM draft failed")
+        return jsonify({"ok": False, "error": "Format generation failed"}), 502
+
+    if ugc_format:
+        style_id = (ugc_format.get("seedance_style_id") or "").strip()
+        if style_id and not (validated.get("seedance_style_id") or "").strip():
+            validated["seedance_style_id"] = style_id
+        fmt_mode = (ugc_format.get("format_mode") or "").strip().lower()
+        spec = validated.get("capture_spec")
+        if isinstance(spec, dict) and fmt_mode in ("walking", "tripod", "b2b"):
+            spec.setdefault("format_mode", fmt_mode)
+            validated["walking"] = fmt_mode == "walking"
+            validated["camera_lift_s1"] = fmt_mode == "walking"
+
+    try:
+        validated = validate_format_payload(validated)
+    except FormatValidationError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    fid = db.create_seedance_user_format(**validated)
+    row = db.get_seedance_user_format(fid)
+    fmt = format_row_to_api(row)
+    return jsonify(
+        {
+            "ok": True,
+            "format": fmt,
+            "message": f"Format “{fmt.get('name') or name}” saved — use it in Studio as a Seedance style.",
+        }
+    ), 201
 
 
 # ---------- video editor ----------
@@ -10569,6 +12723,58 @@ def api_delete_editor_project(pid):
 
 # ---------- export jobs ----------
 
+def _map_export_platform(platform: str) -> str:
+    return {
+        "meta": "meta",
+        "instagram_story": "meta",
+        "instagram_feed": "meta",
+        "tiktok": "tiktok",
+        "youtube_shorts": "shorts",
+    }.get(platform or "meta", "meta")
+
+
+def _process_export_job(job_id: int, user_id: int) -> None:
+    """Background ffmpeg transcode for an export job."""
+    import auth as _auth
+
+    _auth.set_current_user(user_id)
+    job = db.get_export_job(job_id)
+    if not job or job.get("status") != "pending":
+        return
+    db.update_export_job(job_id, status="processing")
+    try:
+        creative_id = job.get("creative_id")
+        if not creative_id:
+            raise ValueError("creative_id required")
+        creative = db.get_ad_creative(int(creative_id))
+        if not creative:
+            raise ValueError("creative not found")
+        video_rel = (creative.get("video_path") or "").strip()
+        if not video_rel:
+            raise ValueError("creative has no video_path")
+        video_in = (Path(__file__).parent / video_rel).resolve()
+        if not video_in.is_file():
+            raise ValueError("source video missing on disk")
+        plat = _map_export_platform(job.get("platform"))
+        out_dir = Path(__file__).parent / "data" / "output" / "exports" / str(job_id)
+        from platforms import export_platform
+
+        out = export_platform(video_in, plat, out_dir)
+        rel = str(out.relative_to(Path(__file__).parent)).replace("\\", "/")
+        db.update_export_job(job_id, status="ready", output_path=rel)
+    except Exception as exc:
+        logger.exception("export_job.failed job_id=%s", job_id)
+        db.update_export_job(job_id, status="error", error=str(exc)[:500])
+
+
+def _queue_export_job(job_id: int, user_id: int) -> None:
+    threading.Thread(
+        target=_process_export_job,
+        args=(job_id, user_id),
+        daemon=True,
+    ).start()
+
+
 PLATFORM_SPECS = {
     "meta": {"max_duration_s": 240, "max_file_mb": 4096,
              "formats": ["9:16", "1:1", "4:5", "16:9"]},
@@ -10610,7 +12816,7 @@ def api_create_export_job():
     body.setdefault("max_file_mb", spec["max_file_mb"])
     body.setdefault("aspect_ratio", body["format"])
     eid = db.create_export_job(**body)
-    db.update_export_job(eid, status="ready")
+    _queue_export_job(eid, g.user_id)
     return jsonify(db.get_export_job(eid)), 201
 
 
@@ -10629,9 +12835,24 @@ def api_bulk_export():
                     creative_id=cid, platform=plat, format=fmt,
                     max_duration_s=spec["max_duration_s"],
                     max_file_mb=spec["max_file_mb"])
-                db.update_export_job(eid, status="ready")
+                _queue_export_job(eid, g.user_id)
                 results.append(db.get_export_job(eid))
     return jsonify(results), 201
+
+
+@app.get("/api/export/jobs/<int:eid>/file")
+def api_export_job_file(eid):
+    job = db.get_export_job(eid)
+    if not job or job.get("status") != "ready":
+        return {"error": "not ready"}, 404
+    rel = (job.get("output_path") or "").strip()
+    if not rel:
+        return {"error": "no output"}, 404
+    p = (Path(__file__).parent / rel).resolve()
+    root = (Path(__file__).parent / "data" / "output" / "exports").resolve()
+    if not str(p).startswith(str(root)) or not p.is_file():
+        return {"error": "file missing"}, 404
+    return send_file(p, mimetype="video/mp4", as_attachment=True, download_name=p.name)
 
 
 # ---------- team & approvals ----------
@@ -10693,10 +12914,12 @@ def api_create_approval():
 
 
 @app.put("/api/approvals/<int:aid>")
+@require_role("reviewer")
 def api_decide_approval(aid):
     body = request.get_json(force=True, silent=True) or {}
     status = body.get("status", "approved")
-    db.decide_approval(aid, status, body.get("decision_note", ""))
+    if not db.decide_approval(aid, status, body.get("decision_note", "")):
+        return {"error": "not found"}, 404
     creative = db.get_approval(aid)
     if creative and status == "approved":
         db.update_ad_creative(creative["creative_id"], status="approved")
@@ -10808,6 +13031,8 @@ def _competitor_scrape_result_row(item: dict, index: int, **extra: Any) -> dict:
         or raw.get("image_url")
     )
     media = raw.get("media_url") or raw.get("video_url") or item.get("media_url")
+    is_video = "video" in str(item.get("content_type") or raw.get("media_type") or "").lower()
+    video_url = raw.get("video_url") or (media if is_video else None)
     row = {
         "ad_id": ad_id,
         "page_id": raw.get("page_id") or None,
@@ -10823,12 +13048,9 @@ def _competitor_scrape_result_row(item: dict, index: int, **extra: Any) -> dict:
         "landing_url": raw.get("link_url") or raw.get("landing_page") or None,
         "ad_snapshot_url": raw.get("ad_snapshot_url") or item.get("source_url") or None,
         "media_url": media,
+        "video_url": video_url,
         "thumbnail_url": thumb,
-        "media_type": (
-            "video"
-            if "video" in str(item.get("content_type") or raw.get("media_type") or "").lower()
-            else "image"
-        ),
+        "media_type": "video" if is_video else "image",
         "publisher_platforms": raw.get("publisher_platforms") or [],
         "source": raw.get("source") or "meta_ad_library",
         "raw": raw,
@@ -10940,6 +13162,17 @@ def api_scrape_competitor_meta_ads():
         items = scraped.items or []
     except Exception as exc:
         logger.exception("competitor-ads meta scrape failed query=%s page_id=%s", query, page_id)
+        try:
+            from alert_service import alert_scraper_failure
+            alert_scraper_failure(
+                provider="meta_ad_library",
+                message=str(exc),
+                user_id=getattr(g, "user_id", 0),
+                status=503,
+                extra={"query": query, "page_id": page_id},
+            )
+        except Exception:
+            pass
         return jsonify({"error": "Meta Ads Library scrape failed", "detail": str(exc)}), 503
 
     filtered_stats: dict[str, int] = {}
@@ -11044,10 +13277,17 @@ def api_resolve_competitors():
         client_id_int = None
 
     allow_llm = body.get("allow_llm", True) is not False
+    explicit_raw = body.get("competitors") or body.get("keywords")
+    explicit_competitors: list[str] | None = None
+    if isinstance(explicit_raw, list):
+        explicit_competitors = [
+            str(x).strip() for x in explicit_raw if str(x).strip()
+        ] or None
     resolved = db.resolve_competitors_for_brand(
         brand_name=brand_name or None,
         client_id=client_id_int,
         allow_llm=allow_llm,
+        explicit_competitors=explicit_competitors,
     )
     competitors = resolved.get("competitors") or []
     targets = resolved.get("targets") or [
@@ -11085,6 +13325,12 @@ def api_scrape_configured_competitors():
 
     brand_name = (body.get("brand_name") or body.get("brand") or body.get("query") or "").strip()
     allow_llm = body.get("allow_llm", True) is not False
+    explicit_raw = body.get("competitors") or body.get("keywords")
+    explicit_competitors: list[str] | None = None
+    if isinstance(explicit_raw, list):
+        explicit_competitors = [
+            str(x).strip() for x in explicit_raw if str(x).strip()
+        ] or None
 
     country = (body.get("country") or "").strip() or None
     persist = bool(body.get("persist", True))
@@ -11107,6 +13353,7 @@ def api_scrape_configured_competitors():
         brand_name=brand_name or None,
         client_id=client_id_int,
         allow_llm=allow_llm,
+        explicit_competitors=explicit_competitors,
     )
     competitors = resolved.get("competitors") or []
     targets = resolved.get("targets") or []
@@ -11298,6 +13545,7 @@ def _competitor_analyze_body_from_scrape(
         "script_text": row.get("text") or "",
         "client_id": client_id if client_id is not None else row.get("client_id"),
         "media_url": row.get("media_url"),
+        "video_url": row.get("video_url"),
         "media_type": row.get("media_type"),
         "raw": raw,
     }
@@ -11310,10 +13558,11 @@ def _run_competitor_ad_analysis(body: dict) -> dict:
     hook_text = body.get("hook_text", "")
     script_text = body.get("script_text", "")
     media_type = str(body.get("media_type") or "").strip().lower()
-    media_url = str(body.get("media_url") or "").strip()
+    media_url = str(body.get("media_url") or body.get("video_url") or "").strip()
     raw = body.get("raw") if isinstance(body.get("raw"), dict) else {}
 
     video_analysis: dict | None = None
+    watched_video = False
     try:
         from content_analyst import analyze_scraped_content, gemini_available
         if gemini_available() and (ad_url or media_url or hook_text or script_text):
@@ -11342,6 +13591,8 @@ def _run_competitor_ad_analysis(body: dict) -> dict:
                 "transcript": "",
                 "content_type": "video_ad" if is_video else "image_ad",
                 "thumbnail_url": raw.get("thumbnail_url") if isinstance(raw, dict) else None,
+                "video_url": media_url if is_video else None,
+                "media_url": media_url or None,
                 "raw": {
                     **(raw or {}),
                     "media_url": media_url or None,
@@ -11352,10 +13603,62 @@ def _run_competitor_ad_analysis(body: dict) -> dict:
                 scrape_row,
                 prefer_video=bool(is_video and media_url),
             )
+            watched_video = bool(
+                isinstance(video_analysis, dict)
+                and (
+                    video_analysis.get("watched_video")
+                    or video_analysis.get("video_analyzed")
+                )
+            )
     except Exception:
         video_analysis = None
 
     from script_generator import _llm
+
+    if watched_video and isinstance(video_analysis, dict):
+        prompt = f"""You already watched this competitor's video ad. Use the video analysis below — do NOT rely on ad copy alone.
+
+Competitor: {competitor_name}
+Video analysis JSON:
+{_json.dumps(video_analysis)[:7000]}
+
+Ad copy (secondary — may differ from what was spoken on screen):
+Hook: {hook_text or '—'}
+Body: {(script_text or '')[:1200]}
+
+Return JSON only with strategist fields (do not rewrite why_it_works or visual_notes):
+- "target_audience": who this ad targets
+- "emotional_triggers": array of emotions used
+- "cta_analysis": how effective their CTA is
+- "strengths": array of 3 strengths (from the creative you watched)
+- "weaknesses": array of 3 weaknesses
+- "counter_strategy": how to beat this ad with your own UGC creative
+- "suggested_hooks": 3 hooks that would outperform this ad
+- "estimated_ctr_range": estimated CTR range like "1.5-2.5%"
+"""
+        result = _llm(prompt, system="Expert ad strategist. JSON only, no markdown.")
+        try:
+            strategy = _json.loads(result)
+        except (_json.JSONDecodeError, TypeError):
+            strategy = {}
+        analysis: dict = {
+            "hook_type": video_analysis.get("hook_type"),
+            "why_it_works": video_analysis.get("why_it_works"),
+            "visual_notes": video_analysis.get("visual_notes"),
+            "opening_hook_3s": video_analysis.get("opening_hook_3s"),
+            "on_screen_text": video_analysis.get("on_screen_text"),
+            "spoken_script": video_analysis.get("spoken_script"),
+            "structure_breakdown": video_analysis.get("structure_breakdown"),
+            "retention_tactics": video_analysis.get("retention_tactics"),
+            "watched_video": True,
+            "video_analyzed": True,
+            "analysis_source": "video",
+        }
+        if isinstance(strategy, dict):
+            analysis.update(strategy)
+        if video_analysis.get("analysis_errors"):
+            analysis["analysis_errors"] = video_analysis.get("analysis_errors")
+        return analysis
 
     prompt = f"""Analyze this competitor's ad creative and strategy.
 
@@ -11364,6 +13667,8 @@ Competitor: {competitor_name}
 {f'Hook: {hook_text}' if hook_text else ''}
 {f'Script: {script_text}' if script_text else ''}
 {f'Video/Image observations (JSON): {_json.dumps(video_analysis)[:6000]}' if video_analysis else ''}
+
+NOTE: Video was NOT available — base visual/audio insights on observations JSON only; label limitations in visual_notes.
 
 Provide analysis as JSON:
 - "hook_type": what type of hook they use (curiosity/pain/social_proof/urgency/story)
@@ -11377,6 +13682,8 @@ Provide analysis as JSON:
 - "estimated_ctr_range": estimated CTR range like "1.5-2.5%"
 - "why_it_works": 2-3 sentences on why it works (use video pacing/on-screen text when available)
 - "visual_notes": what happens visually (empty string if not available)
+- "analysis_source": "caption_only"
+- "watched_video": false
 """
     result = _llm(prompt, system="Expert ad strategist. JSON only, no markdown.")
     try:
@@ -11389,11 +13696,21 @@ Provide analysis as JSON:
             analysis["hook_type"] = video_analysis.get("hook_type")
         if not analysis.get("target_audience") and video_analysis.get("audience"):
             analysis["target_audience"] = video_analysis.get("audience")
-        analysis.setdefault("why_it_works", video_analysis.get("why_it_works"))
-        analysis.setdefault("visual_notes", video_analysis.get("visual_notes"))
-        analysis.setdefault("video_analyzed", video_analysis.get("video_analyzed"))
+        if video_analysis.get("why_it_works"):
+            analysis["why_it_works"] = video_analysis.get("why_it_works")
+        if video_analysis.get("visual_notes"):
+            analysis["visual_notes"] = video_analysis.get("visual_notes")
+        analysis["video_analyzed"] = bool(video_analysis.get("video_analyzed"))
+        analysis["watched_video"] = bool(video_analysis.get("watched_video"))
+        analysis.setdefault(
+            "analysis_source",
+            "video" if video_analysis.get("watched_video") else "caption_only",
+        )
         if video_analysis.get("analysis_errors"):
             analysis.setdefault("analysis_errors", video_analysis.get("analysis_errors"))
+    elif isinstance(analysis, dict):
+        analysis.setdefault("analysis_source", "caption_only")
+        analysis.setdefault("watched_video", False)
     return analysis if isinstance(analysis, dict) else {"error": "Analysis failed"}
 
 
@@ -11599,6 +13916,7 @@ def _auto_analyze_scraped_items(
             results.append({"id": sid, "status": "skipped", "error": "analyze_cap"})
             continue
         try:
+            row = _enrich_scraped_row_for_analysis(row)
             analysis = analyze_scraped_content(row, prefer_video=prefer_video)
             if analysis.get("error") and not analysis.get("hook_type"):
                 err = str(analysis.get("error") or "analysis_failed")
@@ -11607,15 +13925,14 @@ def _auto_analyze_scraped_items(
                 results.append({"id": sid, "status": "failed", "error": err})
                 out.append(db.get_scraped_content(int(sid)) or row)
                 continue
-            why = analysis.get("why_it_works") or ""
-            db.update_scraped_content(
-                int(sid),
-                status="analyzed",
-                why_it_works=why if isinstance(why, str) else _json.dumps(why),
-                analysis=analysis,
-            )
+            _persist_analysis_fields(int(sid), row, analysis)
             analyzed += 1
-            results.append({"id": sid, "status": "analyzed"})
+            results.append({
+                "id": sid,
+                "status": "analyzed",
+                "analysis_source": analysis.get("analysis_source"),
+                "watched_video": analysis.get("watched_video"),
+            })
             out.append(db.get_scraped_content(int(sid)) or row)
         except Exception as exc:
             errors.append(f"sid {sid}: {exc}")
@@ -11874,6 +14191,18 @@ def _scrape_viral_content_body(body: dict) -> tuple[dict, int | None]:
             }
             return payload, None
         status = 502 if scraped.blocked else 404
+        if scraped.blocked:
+            try:
+                from alert_service import alert_scraper_failure
+                alert_scraper_failure(
+                    provider="meta_ad_library",
+                    message="Meta Ad Library scrape blocked or unavailable",
+                    user_id=getattr(g, "user_id", 0),
+                    status=status,
+                    extra={"keywords": keywords[:5], "page_id": page_id},
+                )
+            except Exception:
+                pass
         return {
             "ok": False,
             "count": 0,
@@ -11929,6 +14258,17 @@ def _scrape_viral_content_body(body: dict) -> tuple[dict, int | None]:
             )
         except Exception as exc:
             logger.exception("instagram keyword scrape failed")
+            try:
+                from alert_service import alert_scraper_failure
+                alert_scraper_failure(
+                    provider="instagram",
+                    message=str(exc),
+                    user_id=getattr(g, "user_id", 0),
+                    status=502,
+                    extra={"keywords": scrape_keywords[:5]},
+                )
+            except Exception:
+                pass
             return {
                 "ok": False,
                 "count": 0,
@@ -12007,6 +14347,93 @@ def _scrape_viral_content_body(body: dict) -> tuple[dict, int | None]:
             "items": [],
             "keywords": keywords,
             "message": "Instagram scraper is disabled (INSTAGRAM_SCRAPER_ENABLED=false).",
+        }, 503
+
+    if platform == "tiktok" and TIKTOK_SCRAPER_ENABLED:
+        from tiktok_scraper import scrape_tiktok_by_keywords, scrape_tiktok_fyp
+        from tiktok_sounds import tiktok_configured
+
+        if not tiktok_configured():
+            return {
+                "ok": False,
+                "error": "tiktok_not_configured",
+                "count": 0,
+                "items": [],
+                "keywords": keywords,
+                "message": (
+                    "TikTok scraper requires server cookies and GB proxy. "
+                    "Set TIKTOK_COOKIES_FILE (or data/.tiktok_cookies.txt) and "
+                    "TIKTOK_PROXY_FILE on Railway."
+                ),
+            }, 503
+        try:
+            if keywords:
+                scraped = scrape_tiktok_by_keywords(
+                    keywords,
+                    per_keyword_limit=limit,
+                )
+            else:
+                scraped = scrape_tiktok_fyp(per_keyword_limit=limit)
+        except Exception as exc:
+            logger.exception("tiktok scrape failed")
+            return {
+                "ok": False,
+                "count": 0,
+                "items": [],
+                "keywords": keywords,
+                "message": f"TikTok scrape failed: {exc}",
+            }, 502
+        created = _persist_scraped_items(scraped.items, client_id=client_id)
+        if created:
+            created, analyze_extra, analyze_status = _scrape_apply_auto_analyze(
+                created,
+                auto_analyze=bool(auto_analyze),
+                prefer_video=bool(prefer_video),
+                scrape_limit=limit,
+            )
+            scraped_n = int(getattr(scraped, "scraped_total", 0) or 0)
+            matched_n = int(getattr(scraped, "matched_total", 0) or len(scraped.items))
+            payload = {
+                "ok": True,
+                "count": len(created),
+                "items": created,
+                "auto_analyze": bool(auto_analyze),
+                "keywords": keywords or ["trending"],
+                "keyword": (keywords[0] if keywords else "trending"),
+                "sources": scraped.sources or ["tiktok_scrape"],
+                "seed_urls": scraped.seed_urls[:50],
+                "errors": scraped.errors[:20],
+                **analyze_extra,
+                "relevance": {
+                    "scraped": scraped_n,
+                    "matched": matched_n,
+                    "filtered_out": 0,
+                    "saved": len(created),
+                    "summary": (
+                        f"saved {len(created)} of {matched_n} matched"
+                        + (f" ({scraped_n} fetched)" if scraped_n else "")
+                    ),
+                },
+            }
+            return payload, None
+        return {
+            "ok": False,
+            "count": 0,
+            "items": [],
+            "keywords": keywords or ["trending"],
+            "message": (
+                "No TikTok videos returned. Refresh cookies/proxy or try different keywords."
+            ),
+            "errors": scraped.errors[:20],
+        }, 404
+
+    if platform == "tiktok" and not TIKTOK_SCRAPER_ENABLED:
+        return {
+            "ok": False,
+            "count": 0,
+            "items": [],
+            "keywords": keywords,
+            "message": "TikTok scraper is disabled (TIKTOK_SCRAPER_ENABLED=false).",
         }, 503
 
     if keywords:
@@ -12098,6 +14525,80 @@ def _safe_metric_int(val, default: int = 0) -> int:
     return default
 
 
+def _hoist_media_urls_from_raw(item: dict) -> tuple[str | None, str | None]:
+    """Pull video/media URLs from nested raw payloads (Instagram scraper stores video in raw)."""
+    raw = item.get("raw") if isinstance(item.get("raw"), dict) else {}
+    video_url = (
+        item.get("video_url") or item.get("videoUrl") or item.get("videoURL")
+        or item.get("media_video_url") or item.get("mediaVideoUrl")
+        or raw.get("video_url") or raw.get("videoUrl")
+    )
+    media_url = (
+        item.get("media_url") or item.get("mediaUrl") or item.get("mediaURL")
+        or item.get("video") or item.get("video_src")
+        or raw.get("media_url") or raw.get("mediaUrl")
+        or video_url
+    )
+    if isinstance(video_url, str):
+        video_url = video_url.strip() or None
+    else:
+        video_url = None
+    if isinstance(media_url, str):
+        media_url = media_url.strip() or None
+    else:
+        media_url = None
+    return video_url, media_url
+
+
+def _enrich_scraped_row_for_analysis(row: dict) -> dict:
+    """Ensure media URLs are on the row (and DB) before Gemini/video download."""
+    if not row or not isinstance(row, dict):
+        return row
+    video_url, media_url = _hoist_media_urls_from_raw(row)
+    sid = row.get("id")
+    updates: dict = {}
+    if video_url and not row.get("video_url"):
+        row["video_url"] = video_url
+        updates["video_url"] = video_url
+    if media_url and not row.get("media_url"):
+        row["media_url"] = media_url
+        updates["media_url"] = media_url
+    if updates and sid:
+        try:
+            db.update_scraped_content(int(sid), **updates)
+        except Exception:
+            logger.debug("enrich scraped media failed sid=%s", sid, exc_info=True)
+    if not (row.get("video_url") or row.get("media_url")):
+        try:
+            from content_analyst import _resolve_video_url
+
+            resolved = _resolve_video_url(row)
+            if resolved:
+                row["media_url"] = resolved
+                if sid:
+                    db.update_scraped_content(int(sid), media_url=resolved)
+        except Exception:
+            pass
+    return row
+
+
+def _persist_analysis_fields(sid: int, row: dict, analysis: dict) -> None:
+    """Write analyst output to scraped_content (why_it_works, transcript, analysis JSON)."""
+    why = analysis.get("why_it_works") or row.get("why_it_works") or ""
+    transcript = (
+        (analysis.get("transcript") or "").strip()
+        or (analysis.get("spoken_script") or "").strip()
+        or (row.get("transcript") or "").strip()
+    )
+    db.update_scraped_content(
+        int(sid),
+        status="analyzed",
+        why_it_works=why if isinstance(why, str) else _json.dumps(why),
+        analysis=analysis,
+        transcript=transcript or None,
+    )
+
+
 def _normalize_scraped_payload(item: dict) -> dict:
     """Map viral-finder / webhook / feed shapes to scraped_content fields."""
     if not isinstance(item, dict):
@@ -12109,18 +14610,13 @@ def _normalize_scraped_payload(item: dict) -> dict:
     hashtags = item.get("hashtags")
     if isinstance(hashtags, list):
         hashtags = " ".join(str(h) for h in hashtags)
+    video_url, media_url = _hoist_media_urls_from_raw(item)
     return {
         "client_id": item.get("client_id"),
         "platform": (item.get("platform") or "instagram").lower(),
         "source_url": url or None,
-        "video_url": (
-            item.get("video_url") or item.get("videoUrl") or item.get("videoURL")
-            or item.get("media_video_url") or item.get("mediaVideoUrl")
-        ),
-        "media_url": (
-            item.get("media_url") or item.get("mediaUrl") or item.get("mediaURL")
-            or item.get("video") or item.get("video_src")
-        ),
+        "video_url": video_url,
+        "media_url": media_url,
         "media_mime": (
             item.get("media_mime") or item.get("mediaMime") or item.get("mime")
             or item.get("content_type")  # sometimes a mime-like string in webhook payloads
@@ -12224,6 +14720,17 @@ def api_scrape_viral_feed():
         }), 400
     except Exception as exc:
         logger.exception("content-scraper scrape failed")
+        try:
+            from alert_service import alert_scraper_failure
+            platform = (body.get("platform") or "instagram").strip().lower()
+            alert_scraper_failure(
+                provider=platform,
+                message=str(exc),
+                user_id=getattr(g, "user_id", 0),
+                status=503,
+            )
+        except Exception:
+            pass
         return jsonify({
             "ok": False,
             "error": "scrape_failed",
@@ -12245,15 +14752,7 @@ def api_analyze_scraped_content(sid):
     prefer_video = body.get("prefer_video", True)
 
     from content_analyst import analyze_scraped_content, gemini_available
-    try:
-        # Persist a resolved media URL for future analyses when possible.
-        from content_analyst import _resolve_video_url as _ca_resolve_video_url  # type: ignore
-        resolved = _ca_resolve_video_url(row)
-        if resolved and not (row.get("media_url") or row.get("video_url")):
-            db.update_scraped_content(sid, media_url=resolved)
-            row["media_url"] = resolved
-    except Exception:
-        pass
+    row = _enrich_scraped_row_for_analysis(row)
     try:
         analysis = analyze_scraped_content(row, prefer_video=bool(prefer_video))
     except Exception as e:
@@ -12291,13 +14790,7 @@ Return JSON: hook_type, why_it_works (2 sentences), suggested_hooks (array of 3)
             "gemini_configured": gemini_available(),
         }), 503
 
-    why = analysis.get("why_it_works") or row.get("why_it_works") or ""
-    db.update_scraped_content(
-        sid,
-        status="analyzed",
-        why_it_works=why if isinstance(why, str) else _json.dumps(why),
-        analysis=analysis,
-    )
+    _persist_analysis_fields(sid, row, analysis)
     return jsonify(db.get_scraped_content(sid))
 
 
@@ -12328,8 +14821,10 @@ def api_content_analyst_analyze():
     }
     if url.startswith("http") and any(token in url.lower() for token in (".mp4", ".mov", "video")):
         row["media_url"] = url
+        row["video_url"] = url
 
     from content_analyst import analyze_scraped_content, gemini_available
+    row = _enrich_scraped_row_for_analysis(row)
     try:
         analysis = analyze_scraped_content(row, prefer_video=bool(prefer_video))
     except Exception as e:
@@ -12344,12 +14839,21 @@ def api_content_analyst_analyze():
     if save_to_db:
         try:
             why = analysis.get("why_it_works") if isinstance(analysis, dict) else None
+            transcript = None
+            if isinstance(analysis, dict):
+                transcript = (
+                    (analysis.get("transcript") or "").strip()
+                    or (analysis.get("spoken_script") or "").strip()
+                    or None
+                )
             saved_id = db.create_scraped_content(
                 platform=row.get("platform"),
                 source_url=url,
                 media_url=row.get("media_url"),
+                video_url=row.get("video_url"),
                 status="analyzed" if isinstance(analysis, dict) and not analysis.get("error") else "new",
                 why_it_works=why if isinstance(why, str) else None,
+                transcript=transcript,
                 analysis=analysis if isinstance(analysis, dict) else {},
                 raw=row.get("raw") or {},
                 upsert=True,
@@ -12655,6 +15159,7 @@ def api_generate_script():
     if not concept:
         return {"error": "concept required"}, 400
     characters = body.get("characters") or None
+    humanize = _resolve_humanize_flag(body, {"humanize": request.args.get("humanize")})
     ugc_ctx = {"client_id": body.get("client_id")}
     autonomy_mode = _get_autonomy_mode(ugc_ctx)
     auto_generate = _resolve_workflow_auto_generate(body, autonomy_mode)
@@ -12666,10 +15171,10 @@ def api_generate_script():
     from script_generator import generate_script, generate_and_save
     try:
         if auto_generate:
-            ok, msg, code = _preflight_generation()
+            ok, msg, code, extra = _preflight_generation()
             if not ok:
-                return jsonify({"error": msg}), code
-            eid = generate_and_save(concept, characters, music_selection=music_selection)
+                return jsonify({"error": msg, **extra}), code
+            eid = generate_and_save(concept, characters, music_selection=music_selection, humanize=humanize)
             ep = db.get_episode(eid)
             allowed, msg, code = _gate_auto_generate(
                 ep, autonomy_mode, force_generate=force_generate,
@@ -12696,7 +15201,7 @@ def api_generate_script():
             return jsonify({"episode_id": eid, "title": ep["title"],
                             "config": config, "generating": True})
         else:
-            config = generate_script(concept, characters)
+            config = generate_script(concept, characters, humanize=humanize)
             config["ai_model"] = ai_model
             config["output_format"] = output_format
             if isinstance(music_selection, dict) and music_selection:
@@ -12767,28 +15272,38 @@ def api_hook_variants():
     studio = body.get("studio") or "drama"
 
     try:
-        from script_generator import _llm  # internal LLM helper
+        from script_generator import call_llm, llm_available
         import prompt_kb
+        from virality_scoring.hooks import score_hooks_with_llm
+
+        if not llm_available():
+            return {"error": "LLM not available"}, 503
+
         ctx = prompt_kb.system_context_for(studio, max_chars=4000)
+        feedback = prompt_kb.feedback_learnings_block(max_chars=600)
         prompt = (
-            f"{ctx}\n\n"
+            f"{ctx}\n\n{feedback}\n\n"
             f"You are a viral hook writer. Generate {n} distinct opening hooks "
             f"for this concept (each one 8-15 words, no preamble):\n\n"
             f"CONCEPT: {concept}\n\n"
             f"Return ONLY a JSON array of strings. Example: [\"hook 1\", \"hook 2\"]"
         )
-        out = _llm(prompt, temperature=0.95, max_tokens=600)
-        # Extract JSON array
-        m = re.search(r'\[.*\]', out, re.DOTALL)
+        raw = call_llm(
+            [{"role": "user", "content": prompt}],
+            json_mode=False,
+            temperature=0.95,
+            max_tokens=600,
+        )
+        m = re.search(r'\[.*\]', raw, re.DOTALL)
         hooks = _json.loads(m.group(0)) if m else []
-        # Score each crudely by length / question / curiosity word presence
-        variants = []
-        for h in hooks[:n]:
-            h = str(h).strip().strip('"').strip("'")
-            if not h:
-                continue
-            score = _score_hook(h)
-            variants.append({"hook": h, "score_estimate": score})
+        hooks = [str(h).strip().strip('"').strip("'") for h in hooks[:n] if str(h).strip()]
+
+        variants = score_hooks_with_llm(
+            hooks,
+            concept=concept,
+            studio=studio,
+            threshold=_virality_threshold(),
+        )
         return jsonify({"variants": variants})
     except Exception as e:
         return {"error": str(e)}, 500
@@ -12796,83 +15311,65 @@ def api_hook_variants():
 
 def _score_hook(h: str) -> int:
     """Quick heuristic 0-100 hook score (length, curiosity words, specificity)."""
-    score = 50
-    n = len(h.split())
-    if 8 <= n <= 15:
-        score += 15
-    elif n < 6 or n > 18:
-        score -= 15
-    if any(w in h.lower() for w in ("?", "!", "wait", "nobody", "secret",
-                                    "why", "how", "what if", "i was today",
-                                    "stop", "before", "literally")):
-        score += 15
-    if any(c.isdigit() for c in h):
-        score += 5  # numbers grab attention
-    if any(w in h.lower() for w in ("amazing", "great", "good", "nice", "very")):
-        score -= 10  # weak words
-    return max(0, min(100, score))
+    from virality_scoring.hooks import score_hook_heuristic
+    return score_hook_heuristic(h)
 
 
 # ---------- Virality pre-score ----------
 
+def _compute_virality_score(ep: dict) -> dict:
+    """LLM virality score from episode config; persists on episode."""
+    from virality_scoring import score_episode
+    client_id = ep.get("client_id")
+    cfg = ep.get("config") or {}
+    if client_id is None:
+        client_id = cfg.get("client_id")
+    if client_id is not None:
+        try:
+            client_id = int(client_id)
+        except (TypeError, ValueError):
+            client_id = None
+    return score_episode(
+        ep,
+        threshold=_virality_threshold(),
+        client_id=client_id,
+        persist=True,
+    )
+
+
 @app.post("/api/episodes/<int:eid>/virality_score")
 def api_virality_score(eid):
-    """LLM-based virality pre-score on the episode's script + thumbnail.
+    """LLM quality score on the episode's script (dialogue + motion prompts).
 
-    Returns: {hook_strength, visual_quality, trend_match, brand_voice,
-              composite, suggestion}
+    Returns: {hook_strength, retention_score, visual_quality, trend_match, brand_voice,
+              composite, verdict, suggestion}
     """
-    ep = db.get_episode(eid)
+    ep = _get_episode_for_request(eid)
     if not ep:
         return {"error": "not found"}, 404
-    cfg = ep.get("config") or {}
-    title = ep.get("title", "")
-    concept = cfg.get("concept", "")
-    scenes = cfg.get("scenes") or []
-    studio = cfg.get("template_id") or cfg.get("studio") or "drama"
-
-    # Build content blob for LLM
-    script_text = "\n".join([
-        f"Scene {i+1}: {s.get('motion_prompt') or s.get('image_prompt', '')[:300]}"
-        for i, s in enumerate(scenes[:8])
-    ])
-
     try:
-        from script_generator import _llm
-        import prompt_kb
-        ctx = prompt_kb.system_context_for(studio, max_chars=3000)
-        prompt = (
-            f"{ctx}\n\n"
-            f"You are a viral content analyst. Score this video script on 4 axes (0-100):\n"
-            f"1. hook_strength — does the first scene/line stop the scroll?\n"
-            f"2. visual_quality — production value, prompts that yield clean output\n"
-            f"3. trend_match — does it use 2026 viral patterns?\n"
-            f"4. brand_voice — coherent voice/character throughout\n\n"
-            f"TITLE: {title}\n"
-            f"CONCEPT: {concept}\n"
-            f"SCRIPT:\n{script_text[:3000]}\n\n"
-            f"Return ONLY JSON like: {{\"hook_strength\":75,\"visual_quality\":80,"
-            f"\"trend_match\":65,\"brand_voice\":70,\"suggestion\":\"...\"}}"
-        )
-        out = _llm(prompt, temperature=0.3, max_tokens=400)
-        m = re.search(r'\{[^{}]*\}', out, re.DOTALL)
-        if not m:
-            return {"error": "scoring failed", "raw": out[:500]}, 500
-        data = _json.loads(m.group(0))
-        # Composite = weighted average
-        composite = round(
-            data.get("hook_strength", 0) * 0.40
-            + data.get("visual_quality", 0) * 0.25
-            + data.get("trend_match", 0) * 0.20
-            + data.get("brand_voice", 0) * 0.15
-        )
-        data["composite"] = composite
-        # Persist on episode
-        cfg["virality_score"] = data
-        db.update_episode_config(eid, cfg)
-        return jsonify(data)
+        return jsonify(_compute_virality_score(ep))
     except Exception as e:
         return {"error": str(e)}, 500
+
+
+@app.post("/api/episodes/<int:eid>/virality_score/ensure")
+def api_virality_score_ensure(eid):
+    """Return existing virality score or compute one (used by Episode detail auto-score)."""
+    ep = _get_episode_for_request(eid)
+    if not ep:
+        return jsonify({"error": "not found"}), 404
+    score = (ep.get("config") or {}).get("virality_score")
+    if score:
+        return jsonify(score)
+    try:
+        return jsonify(_compute_virality_score(ep))
+    except Exception as exc:
+        logger.warning(
+            "virality.ensure.failed episode_id=%s error=%s",
+            eid, str(exc)[:300],
+        )
+        return jsonify({"status": "failed", "error": str(exc)[:300]}), 500
 
 
 @app.get("/api/episodes/<int:eid>/virality_score")
@@ -12881,13 +15378,56 @@ def api_virality_score_get(eid):
 
     Returns null JSON when not scored yet (200) so clients avoid noisy 404s.
     """
-    ep = db.get_episode(eid)
+    ep = _get_episode_for_request(eid)
     if not ep:
         return {"error": "not found"}, 404
     score = (ep.get("config") or {}).get("virality_score")
     if not score:
         return jsonify(None)
     return jsonify(score)
+
+
+@app.post("/api/episodes/<int:eid>/feedback")
+def api_episode_feedback_submit(eid):
+    """Thumbs up/down + optional note on episode output (feeds operator learnings)."""
+    ep = _get_episode_for_request(eid)
+    if not ep:
+        return {"error": "not found"}, 404
+    body = request.get_json(force=True, silent=True) or {}
+    rating = body.get("rating")
+    if rating not in (-1, 1):
+        return {"error": "rating must be -1 or 1"}, 400
+    comment = (body.get("comment") or "").strip()
+    aspect = (body.get("aspect") or "overall").strip()[:64]
+    cfg = ep.get("config") or {}
+    vs = cfg.get("virality_score") or {}
+    virality_composite = vs.get("composite")
+    client_id = ep.get("client_id") or getattr(g, "brand_client_id", None)
+    try:
+        fid = db.create_episode_feedback(
+            eid,
+            int(rating),
+            comment=comment,
+            aspect=aspect,
+            client_id=client_id,
+            virality_composite=virality_composite,
+        )
+        return jsonify({"ok": True, "id": fid})
+    except Exception as exc:
+        logger.warning(
+            "episode.feedback.failed episode_id=%s error=%s",
+            eid,
+            str(exc)[:300],
+        )
+        return {"error": str(exc)}, 500
+
+
+@app.get("/api/episodes/<int:eid>/feedback")
+def api_episode_feedback_list(eid):
+    ep = _get_episode_for_request(eid)
+    if not ep:
+        return {"error": "not found"}, 404
+    return jsonify(db.list_episode_feedback(eid))
 
 
 # ---------- Variant Composer batch ----------
@@ -13012,12 +15552,16 @@ def api_variants_batch():
 
 @app.get("/api/episodes/<int:eid>/costs")
 def api_episode_costs(eid):
+    if not db.get_episode(eid):
+        return {"error": "not found"}, 404
     return jsonify(db.episode_costs(eid))
 
 
 @app.get("/api/costs/summary")
 def api_costs_summary():
-    return jsonify(db.all_costs_summary())
+    if _is_superadmin():
+        return jsonify(db.all_costs_summary())
+    return jsonify(db.user_costs_summary(g.user_id))
 
 
 @app.post("/api/upload/scene_frame")
@@ -13044,7 +15588,7 @@ def api_scene_frame(fname):
 
 @app.get("/api/episodes/<int:eid>/output")
 def api_episode_output(eid):
-    ep = db.get_episode(eid)
+    ep = _get_episode_for_request(eid)
     if not ep:
         return jsonify({"error": "episode not found"}), 404
     op = (ep.get("output_path") or "").strip()
@@ -13082,6 +15626,15 @@ def api_episode_output(eid):
             if not video:
                 return redirect(remote_url, code=302)
         else:
+            supabase_url = _episode_playback_url(ep)
+            if supabase_url and supabase_url.startswith("http"):
+                cfg = ep.get("config") or {}
+                if not cfg.get("storage_output_url"):
+                    cfg["storage_output_url"] = supabase_url
+                    db.update_episode_config(eid, cfg)
+                if not (op.startswith("http")):
+                    db.update_episode(eid, output_path=supabase_url)
+                return redirect(supabase_url, code=302)
             logger.warning(
                 "episode.output.missing episode_id=%s output_path=%s user_id=%s",
                 eid, ep.get("output_path"), getattr(g, "user_id", None),
@@ -13096,6 +15649,30 @@ def api_episode_output(eid):
                 ),
             }), 404
     return send_file(video, mimetype="video/mp4", conditional=True)
+
+
+@app.get("/api/episodes/<int:eid>/raw-output")
+def api_episode_raw_output(eid):
+    """Pre–auto-edit stitch (no captions/music) for UGC episodes with auto_edit on."""
+    ep = _get_episode_for_request(eid)
+    if not ep:
+        return jsonify({"error": "episode not found"}), 404
+    cfg = ep.get("config") or {}
+    if not cfg.get("ugc_studio_build"):
+        return jsonify({"error": "not a UGC studio episode"}), 404
+    rel = (cfg.get("raw_preview_relpath") or "").strip()
+    candidates: list[Path] = []
+    if rel:
+        candidates.append(OUTPUT_DIR / rel)
+    candidates.append(OUTPUT_DIR / f"episode_{eid}" / "stitched_portrait.mp4")
+    candidates.append(OUTPUT_DIR / f"episode_{eid}" / "stitched.mp4")
+    for path in candidates:
+        if path.is_file():
+            return send_file(path, mimetype="video/mp4", conditional=True)
+    return jsonify({
+        "error": "raw preview missing",
+        "hint": "Raw stitch is only kept for builds with auto edit enabled.",
+    }), 404
 
 
 @app.get("/api/episodes/<int:eid>/virality")
@@ -13205,6 +15782,11 @@ def api_env():
         instagram_cookies = bool(ig_cookies.get("sessionid"))
     except Exception:
         instagram_cookies = False
+    try:
+        from tiktok_sounds import tiktok_configured as _tiktok_configured
+        tiktok_on = _tiktok_configured()
+    except Exception:
+        tiktok_on = False
     return jsonify({
         "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "gemini": bool(os.environ.get("GEMINI_API_KEY")),
@@ -13220,6 +15802,8 @@ def api_env():
         "gemini_video_vibe": bool(os.environ.get("GEMINI_API_KEY")),
         "instagram_scraper_enabled": INSTAGRAM_SCRAPER_ENABLED,
         "instagram_cookies_configured": instagram_cookies,
+        "tiktok_scraper_enabled": TIKTOK_SCRAPER_ENABLED,
+        "tiktok_configured": tiktok_on,
         "meta_ad_library_enabled": META_AD_LIBRARY_ENABLED,
         "meta_access_token_configured": bool(
             (os.environ.get("META_ACCESS_TOKEN") or "").strip()

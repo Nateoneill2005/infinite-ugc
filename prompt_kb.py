@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
+VIRAL_SCRIPTS_KB_PATH = Path(__file__).parent / "VIRAL_SCRIPTS_KB.md"
 
 
 # ---------- Doc loaders ----------
@@ -176,6 +177,87 @@ def system_context_for(studio_id: str, max_chars: int = 12000) -> str:
         parts.append(block)
         used += len(block)
     return "\n".join(parts)
+
+
+@lru_cache(maxsize=4)
+def _viral_scripts_kb_excerpt(max_chars: int = 4000) -> str:
+    """Condensed hook/retention/anti-pattern excerpt for scoring rubrics."""
+    try:
+        text = VIRAL_SCRIPTS_KB_PATH.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    # Pull high-signal sections by heading markers
+    sections: list[str] = []
+    markers = (
+        "## The #1 Rule",
+        "## Hook Bible",
+        "## Retention Science",
+        "## Platform-Specific Rules",
+        "## What Does NOT Work",
+        "## UGC Dialogue Writing Rules",
+    )
+    for marker in markers:
+        start = text.find(marker)
+        if start < 0:
+            continue
+        end = len(text)
+        for other in markers:
+            if other == marker:
+                continue
+            pos = text.find(other, start + len(marker))
+            if 0 <= pos < end:
+                end = pos
+        chunk = text[start:end].strip()
+        if chunk:
+            sections.append(chunk[:800])
+    block = "\n\n".join(sections)
+    return block[:max_chars]
+
+
+def scoring_rubric_context(max_chars: int = 3500) -> str:
+    """KB block for virality scoring prompts — hooks, retention, anti-patterns."""
+    parts = ["# VIRALITY SCORING RUBRIC"]
+    kb = _viral_scripts_kb_excerpt(min(max_chars, 4000))
+    if kb:
+        parts.append(kb)
+    styles = load_doc("viral_styles_2026.md")
+    if styles:
+        parts.append(f"\n## 2026 format trends\n{styles[:1200]}")
+    block = "\n".join(parts)
+    return block[:max_chars]
+
+
+def feedback_learnings_block(client_id: int | None = None, max_chars: int = 2000) -> str:
+    """Inject recent user thumbs/comments into LLM prompts (operator + scoring)."""
+    try:
+        import database as db
+        rows = db.feedback_learnings_for_prompt(client_id=client_id, limit=12)
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    avoid: list[str] = []
+    prefer: list[str] = []
+    for row in rows:
+        rating = int(row.get("rating") or 0)
+        comment = (row.get("comment") or "").strip()
+        aspect = (row.get("aspect") or "overall").strip()
+        line = comment or f"{aspect} rated {'up' if rating > 0 else 'down'}"
+        if rating < 0:
+            avoid.append(line[:240])
+        elif rating > 0:
+            prefer.append(line[:240])
+    parts = ["# RECENT CREATOR FEEDBACK (apply to hooks, pacing, and prompts)"]
+    if avoid:
+        parts.append("Avoid repeating these patterns:")
+        parts.extend(f"- {x}" for x in avoid[:6])
+    if prefer:
+        parts.append("Lean into what worked:")
+        parts.extend(f"- {x}" for x in prefer[:6])
+    block = "\n".join(parts)
+    return block[:max_chars]
 
 
 def fewshot_examples_for(studio_id: str, n: int = 5) -> list[str]:
