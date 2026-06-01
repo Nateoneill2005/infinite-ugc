@@ -77,7 +77,14 @@ export default function Login() {
             className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#667eea] focus:outline-none focus:ring-1 focus:ring-[#667eea]"
           />
 
-          {error && (
+                  {import.meta.env.DEV ? (
+          <p className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+            Local dev login: <span className="font-medium text-zinc-800">dev@localhost.local</span> /{" "}
+            <span className="font-medium text-zinc-800">dev-local-only</span>
+          </p>
+        ) : null}
+
+        {error && (
             <p className="text-sm text-red-400">{error}</p>
           )}
 

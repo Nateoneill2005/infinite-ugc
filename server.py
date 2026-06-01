@@ -383,7 +383,10 @@ _AUTH_SKIP = frozenset({
     "/api/auth/dev-session",
     "/api/legal/config",
     "/api/billing/webhook",
+    "/api/billing/plans",
     "/api/health",
+    "/api/platform/status",
+    "/api/public/whitelabel",
     "/api/admin/growth/login",
     "/api/avatars/builtin",
 })
@@ -1032,6 +1035,32 @@ import billing as _billing
 
 _AUTH_SKIP_BILLING = frozenset({"/api/billing/webhook"})
 
+
+
+
+@app.get("/api/public/whitelabel")
+def api_public_whitelabel():
+    """Public branding config for custom domains and preview slugs (no auth)."""
+    import admin_control as ac
+
+    domain = (request.args.get("domain") or request.headers.get("X-Forwarded-Host") or "").strip()
+    if not domain:
+        domain = (request.host or "").split(":")[0]
+    slug = (request.args.get("slug") or request.args.get("wl_preview") or "").strip()
+    default_hosts = {"localhost", "127.0.0.1", "infiniteugc.io", "www.infiniteugc.io"}
+    if domain.lower() in default_hosts and slug:
+        cfg = ac.get_public_whitelabel_by_slug(slug)
+        if cfg:
+            return jsonify(cfg)
+    if domain.lower() not in default_hosts:
+        cfg = ac.get_public_whitelabel_by_domain(domain)
+        if cfg:
+            return jsonify(cfg)
+    if slug:
+        cfg = ac.get_public_whitelabel_by_slug(slug)
+        if cfg:
+            return jsonify(cfg)
+    return jsonify({"error": "not found"}), 404
 
 @app.get("/api/billing/plans")
 def api_billing_plans():
