@@ -185,8 +185,9 @@ listen on 80/443, rather than publishing 8080 on all interfaces.
 
 ## Running without Docker
 
-The container is a convenience, not a requirement. On Python 3.12 with `ffmpeg`
-on `PATH`:
+The container is a convenience, not a requirement. You need Python 3.12 or newer,
+Node 20 or newer for the frontend build, and `ffmpeg` on `PATH`. Run every command
+from the repository root:
 
 ```bash
 python3 -m venv .venv
@@ -196,8 +197,18 @@ cd frontend && npm ci && npm run build && cd ..
 gunicorn server:app --bind 127.0.0.1:8080 --workers 1 --threads 8 --timeout 600
 ```
 
+Stop the Docker container first if you were running it. Both bind port 8080, and
+while the container holds it gunicorn retries the bind for a few seconds, logging
+`Connection in use`, then gives up with `Can't connect to ('127.0.0.1', 8080)`.
+
 `frontend/dist` must exist before the server can serve the UI. Without it `/`
 returns `503 Frontend build not found`.
+
+Bare metal keeps its own state inside the repository: the database and media under
+`<repo>/data`, saved keys in `<repo>/.env`. It does not read the two Docker
+volumes, so a host that has only run the container boots with an empty database.
+To reuse that data, copy it out of the volumes and point `DATA_DIR` and
+`BYOK_ENV_PATH` at the copies.
 
 Keep `--workers 1`. The job queue and scheduler live in process memory; a second
 worker would start its own copy of both and duplicate timed jobs. Threads are what
@@ -211,7 +222,7 @@ server is not part of the shipped app.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `5055` (`8080` in the image) | Port gunicorn and the dev server bind |
+| `PORT` | `5055` (`8080` in the image) | Port `python server.py` binds and the one internal callbacks use; gunicorn's bind comes from `--bind` |
 | `APP_URL` | unset | Absolute base URL used in generated links and emails |
 | `CORS_ORIGINS` | unset | Comma-separated allowed browser origins |
 | `BYOK_ENV_PATH` | `<repo>/.env` | Dotenv file holding saved provider keys |
