@@ -91,30 +91,48 @@ capabilities instead of failing midway.
 
 ## Backups
 
-Stop the stack first. Copying `studio.db` while the app is writing can produce a
-corrupt file.
+Stop the stack first. A clean shutdown checkpoints the SQLite write-ahead log into
+`studio.db`, so the single file in the archive is consistent; copying it while the
+app is running can capture a half-written database.
+
+Read the volumes with `docker compose run`, not `docker compose exec`. `exec`
+enters the existing container, which is gone once the stack is stopped, and fails
+with `service "infinite-ugc" is not running` plus an empty archive.
 
 ```bash
 docker compose stop
-docker compose exec -T infinite-ugc tar czf - -C /app config data > infinite-ugc-$(date +%F).tgz
+docker compose run --rm --no-deps -T --entrypoint tar infinite-ugc czf - -C /app config data > infinite-ugc-$(date +%F).tgz
 docker compose start
 ```
 
 That single archive holds the database, all generated media and the key file,
-which is why both volumes should be backed up together. If you only want the
-database and keys and can regenerate media, this is enough:
+which is why both volumes are backed up together. Confirm it is readable before
+you rely on it:
 
 ```bash
-docker compose exec -T infinite-ugc tar czf - -C /app config data/studio.db > infinite-ugc-db-$(date +%F).tgz
+tar tzf infinite-ugc-2026-12-06.tgz | head
 ```
 
-Restore into a stopped stack. The `run` command mounts the same volumes:
+If media can be regenerated and you only want the database and keys, archive those
+paths instead, in the same stopped window:
+
+```bash
+docker compose stop
+docker compose run --rm --no-deps -T --entrypoint tar infinite-ugc czf - -C /app config data/studio.db > infinite-ugc-db-$(date +%F).tgz
+docker compose start
+```
+
+Restore into a stopped stack, in the same order:
 
 ```bash
 docker compose stop
 docker compose run --rm --no-deps -T --entrypoint tar infinite-ugc xzf - -C /app < infinite-ugc-2026-12-06.tgz
 docker compose start
 ```
+
+A restore overwrites the files in the archive but does not delete files created
+after the backup. `docker compose start` brings the stack back with its existing
+volumes, and the healthcheck reports `healthy` once the database answers.
 
 Keep the archive off the host you are backing up. It contains your provider keys
 in plain text.
