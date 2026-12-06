@@ -144,6 +144,9 @@ Each screen is a working studio, not a demo.
 
 ## Self-hosting notes
 
+A longer operations guide, covering volumes, backups, upgrades, reverse proxies
+and running without Docker, is in [docs/SELF-HOSTED.md](docs/SELF-HOSTED.md).
+
 - **Port:** the container serves on `8080`; compose publishes it on
   `127.0.0.1:8080`. Change the published side if you need a different port.
 - **Data:** SQLite at `data/studio.db`, generated media under `data/`. Both are

@@ -1,143 +1,245 @@
-# Self-hosted & local development (Infinite UGC)
+# Self-hosting Infinite UGC
 
-Run the same stack on **localhost** for development or **on-premises** for enterprise customers. Production SaaS uses **Vercel (frontend)** + **Railway (API)**; self-hosted uses one API process plus a static frontend (or Vite dev proxy).
+Infinite UGC ships as one container: a Flask API (gunicorn) that also serves the
+built React app from the same origin. There are no accounts, no sessions, no
+billing and no hosted control plane. Provider keys are yours, stored on your
+server, and read at call time.
 
-## Architecture
+This page is the operations guide. The short version, provider key list and cost
+table are in the [README](../README.md).
 
-| Mode | Frontend | API | Auth |
-|------|----------|-----|------|
-| **Local dev** | Vite `http://localhost:5173` | Flask `http://127.0.0.1:5055` | JWT in `localStorage` |
-| **Production SaaS** | `https://infiniteugc.io` | Railway (proxied via `/api`) | JWT + cookies |
-| **Self-hosted** | Nginx static or `vite preview` | Gunicorn/Docker `:8080` | JWT; set `APP_URL` + `CORS_ORIGINS` |
+## What you need
 
-The frontend always calls `/api/...` unless `VITE_API_URL` is set at **build time** (required when the UI and API are on different origins without a reverse proxy).
+- Docker Engine 24 or newer with the Compose v2 plugin (`docker compose`).
+- Disk for SQLite plus every image, video and audio file you generate. Media
+  stays under the data volume until you delete it.
+- Outbound network access to the providers you enable. Nothing else is called at
+  runtime.
 
-## Quick start — localhost
+The image already contains `ffmpeg` and the Python and Node build steps, so no
+host toolchain is required.
 
-### 1. Environment
+## Start it
 
-```powershell
+```bash
+git clone https://github.com/Nateoneill2005/infinite-ugc.git
 cd infinite-ugc
-copy .env.template .env
-# Required minimum:
-#   DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, JWT_SECRET
-#   GEMINI_API_KEY  (Clone Reel, content analyst)
-# Local-friendly defaults:
-#   PORT=5055
-#   CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-#   APP_URL=http://localhost:5173
-```
-
-### 2. Start API + frontend
-
-```powershell
-.\scripts\dev-local.ps1
-```
-
-Or manually:
-
-```powershell
-# Terminal 1 — API (must be this repo's server.py)
-$env:PORT = "5055"
-python server.py
-
-# Terminal 2 — UI
-cd frontend
-copy .env.development.example .env.development
-npm install
-npm run dev
-```
-
-Open http://localhost:5173 → sign up → **Marketing → Clone Reel**.
-
-### 3. Verify
-
-```powershell
-.\scripts\verify-local.ps1
-```
-
-Health must include `llm.gemini: true` and `features.clone_reel: true` for Clone Reel.
-
-**Port conflicts:** If `5055` returns `{"status":"ok"}` without `music` / `llm`, another app is bound to that port. Set `$env:PORT = "5199"` and `VITE_DEV_API_PORT=5199` in `frontend/.env.development`.
-
-## Self-hosted (on-prem / private cloud)
-
-### Option A — Docker Compose
-
-```powershell
-copy .env.template .env
-# Fill DATABASE_URL, JWT_SECRET, GEMINI_API_KEY, etc.
-
 docker compose up -d --build
-# (uses Dockerfile.selfhosted)
 ```
 
-- API: http://localhost:5055  
-- Build UI once, serve with nginx (see `deploy/nginx.selfhosted.conf`).
+Open **http://127.0.0.1:8080**. The first boot creates the SQLite database and
+the local instance user. The first screen asks for provider keys; you can skip
+it and add them later in **Settings → API Keys**.
 
-### Option B — Bare metal
+Check that it is actually up:
 
-```powershell
+```bash
+docker compose ps
+curl -s http://127.0.0.1:8080/api/health
+```
+
+The compose healthcheck calls the same route every 30 seconds. `docker compose ps`
+shows `healthy` once the contact with the database succeeds.
+
+The published port is `127.0.0.1:8080:8080` on purpose. The application has no
+user authentication, so the default install is reachable only from the machine
+that runs it. See [Exposing it beyond loopback](#exposing-it-beyond-loopback)
+before changing that.
+
+## Where your state lives
+
+Two named volumes, both required:
+
+| Volume | Container path | Contents |
+| --- | --- | --- |
+| `drama-studio-config` | `/app/config` | Saved provider keys (`/app/config/.env`) |
+| `drama-studio-data` | `/app/data` | `studio.db`, uploads, generated output, work files, extracted frames |
+
+The volume names are deliberately still `drama-studio-*`. Renaming them in
+`docker-compose.yml` does not migrate anything: Compose would create two new empty
+volumes and your existing database, media and keys would appear to vanish while
+still sitting on disk under the old names. If you must rename them, copy the data
+first and update the volume keys in the same change.
+
+Inside `/app/data` the app writes:
+
+- `studio.db`: the SQLite database.
+- `output/`: finished renders and exports.
+- `uploads/`: files you upload.
+- `work/`: intermediate files from generation and editing.
+- `scene_frames/`: frames extracted from source video.
+
+Each path is overridable with `DATA_DIR`, `UPLOAD_DIR`, `OUTPUT_DIR`,
+`WORK_DIR` and `SCENE_FRAMES_DIR` if you want media on a faster or larger disk
+than the database.
+
+## Provider keys
+
+Two ways to get keys in, and they write to the same file:
+
+1. **Settings → API Keys** in the running app. A save writes the key to
+   `BYOK_ENV_PATH` (set to `/app/config/.env` by compose) with owner-only
+   permissions, and later requests pick it up without a restart. **Test** calls a
+   free provider endpoint and spends nothing.
+2. **Seed the file before first boot.** Copy `.env.example` to `config/.env` on
+   the host and uncomment the `env_file` block in `docker-compose.yml`. The file
+   lands on the same config volume, so the app sees it either way.
+
+`GET /api/keys` returns masked values only: the browser never receives a full key.
+The generation gate reads `keys.py` before a job starts and returns the missing
+capabilities instead of failing midway.
+
+## Backups
+
+Stop the stack first. Copying `studio.db` while the app is writing can produce a
+corrupt file.
+
+```bash
+docker compose stop
+docker compose exec -T infinite-ugc tar czf - -C /app config data > infinite-ugc-$(date +%F).tgz
+docker compose start
+```
+
+That single archive holds the database, all generated media and the key file,
+which is why both volumes should be backed up together. If you only want the
+database and keys and can regenerate media, this is enough:
+
+```bash
+docker compose exec -T infinite-ugc tar czf - -C /app config data/studio.db > infinite-ugc-db-$(date +%F).tgz
+```
+
+Restore into a stopped stack. The `run` command mounts the same volumes:
+
+```bash
+docker compose stop
+docker compose run --rm --no-deps -T --entrypoint tar infinite-ugc xzf - -C /app < infinite-ugc-2026-12-06.tgz
+docker compose start
+```
+
+Keep the archive off the host you are backing up. It contains your provider keys
+in plain text.
+
+## Upgrading
+
+```bash
+git pull
+docker compose up -d --build --remove-orphans
+```
+
+`--remove-orphans` matters once: the compose service used to be named
+`drama-studio`. After the rename to `infinite-ugc`, the old container is an
+orphan and Compose will warn about it. Removing it does not touch the volumes,
+and the same volumes reattach to the new service, so database, media and keys
+carry over.
+
+Schema handling is automatic and additive:
+
+- SQLite: on boot the app creates missing tables (`CREATE TABLE IF NOT EXISTS`)
+  and adds missing columns through idempotent `ensure_*` helpers in
+  `database.py`. An existing `studio.db` keeps working across upgrades.
+- PostgreSQL, if you set `DATABASE_URL`: `migrations/*.sql` run in sorted order,
+  but only when the schema is not already provisioned.
+
+Take a backup before a version jump you care about. There is no downgrade path.
+
+## Exposing it beyond loopback
+
+The app does not authenticate users. To reach it from other machines, terminate
+TLS and authentication at a proxy and keep the app on loopback.
+
+`deploy/nginx.selfhosted.conf` is a working single-host example. It serves
+`/var/www/infinite-ugc/dist` (copy `frontend/dist` there) and proxies `/api/`,
+`/broll-api/` and `/broll-storage/` to `127.0.0.1:8080` with a 1200 second read
+timeout so long renders are not cut off. Bump `client_max_body_size` if you
+upload files larger than 50 MB (the b-roll location already allows 500 MB).
+
+When the public URL differs from the loopback default, set both variables so
+links and origin checks use the external address:
+
+```yaml
+environment:
+  APP_URL: https://ugc.example.com
+  CORS_ORIGINS: https://ugc.example.com
+```
+
+Change the port mapping to `- "127.0.0.1:8080:8080"` (the default) and let nginx
+listen on 80/443, rather than publishing 8080 on all interfaces.
+
+## Running without Docker
+
+The container is a convenience, not a requirement. On Python 3.12 with `ffmpeg`
+on `PATH`:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
-$env:PORT = "8080"
-$env:CORS_ORIGINS = "https://ugc.yourcompany.com"
-$env:APP_URL = "https://ugc.yourcompany.com"
-gunicorn server:app --bind 0.0.0.0:8080 --workers 4 --threads 8 --timeout 1200
+cd frontend && npm ci && npm run build && cd ..
+gunicorn server:app --bind 127.0.0.1:8080 --workers 1 --threads 8 --timeout 600
 ```
 
-Build frontend pointing at your API:
+`frontend/dist` must exist before the server can serve the UI. Without it `/`
+returns `503 Frontend build not found`.
 
-```powershell
-cd frontend
-$env:VITE_API_URL = "https://api.yourcompany.com"
-npm run build
-# Serve dist/ behind nginx; proxy /api → gunicorn if using same host (leave VITE_API_URL empty)
-```
+Keep `--workers 1`. The job queue and scheduler live in process memory; a second
+worker would start its own copy of both and duplicate timed jobs. Threads are what
+keep the API responsive during long generations.
 
-### Reverse proxy (recommended)
+For development, run the API with `python server.py` (port 5055) and the Vite dev
+server with `npm run dev` (port 5173, proxies `/api` to the backend). The Vite
+server is not part of the shipped app.
 
-Use `deploy/nginx.selfhosted.conf` as a template:
+## Configuration reference
 
-- `/` → `frontend/dist`
-- `/api/` → `http://127.0.0.1:8080`
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `5055` (`8080` in the image) | Port gunicorn and the dev server bind |
+| `APP_URL` | unset | Absolute base URL used in generated links and emails |
+| `CORS_ORIGINS` | unset | Comma-separated allowed browser origins |
+| `BYOK_ENV_PATH` | `<repo>/.env` | Dotenv file holding saved provider keys |
+| `DATA_DIR` | `<repo>/data` | Root for the database and media subdirectories |
+| `INSTANCE_USER_NAME` | `Local Owner` | Display name of the single local user |
+| `INSTANCE_USER_EMAIL` | `owner@localhost` | Email of the single local user |
+| `SCHEDULER_ENABLED` | `1` | Set `0` to disable timed jobs |
+| `DATABASE_URL` | unset | PostgreSQL DSN instead of SQLite |
+| `SENTRY_DSN` | unset | Optional error reporting, off unless you set it |
 
-Same-origin means **no** `VITE_API_URL` needed.
+Provider keys are listed in the [README](../README.md#all-supported-keys) and
+described with their capabilities in `.env.example`.
 
-## Clone Reel requirements
+## Troubleshooting
 
-| Variable | Required | Notes |
-|----------|----------|--------|
-| `GEMINI_API_KEY` | Yes | Video deconstruction + prompt |
-| `GEMINI_MODEL` | No | Default `gemini-3.5-flash` |
-| `GEMINI_MAX_VIDEO_BYTES` | No | Default 24MB |
-| `INSTAGRAM_COOKIES` | For IG URLs | Otherwise upload `.mp4` |
+**`503 Frontend build not found`.** The server is running but `frontend/dist` is
+missing. Build the frontend, or use the Docker image, which builds it during the
+image build.
 
-Skill file path (checked in order):
+**Container is `unhealthy` but the port answers.** Read the health output, not
+just the status code: `/api/health` reports the database backend and its
+connection result. A failed healthcheck with a working UI usually means the data
+volume is not writable, which happens after a UID change on a bind mount. The
+image runs as uid 1000.
 
-1. `.cursor/skills/seedance-ugc-prompts/SKILL.md`
-2. `new skill/SKILL.md`
+**`docker compose up` warns about an orphan container.** That is the container from
+the old `drama-studio` service name. `docker compose up -d --remove-orphans` clears
+it.
 
-Commit at least one of these in your deployment artifact.
+**Port 8080 is already taken.** Change the left side of the mapping in
+`docker-compose.yml`, for example `127.0.0.1:8090:8080`, and open that port. Keep
+`APP_URL` in step with it.
 
-## Production SaaS deploy
+**A long render dies at a round number of seconds.** A proxy in front of the app
+is timing out. `proxy_read_timeout 1200s` is already set in the example nginx
+config; match it in whatever you actually use.
 
-See [DEPLOY-CLI.md](../DEPLOY-CLI.md):
+**Generation stops and asks for keys.** That is the gate in `keys.py`, not a bug.
+It names the capabilities the job needs. Add one provider for each and retry.
 
-```powershell
-railway up --detach          # API
-cd frontend; npx vercel --prod   # UI
-```
+**Disk keeps growing.** `data/work` and `data/scene_frames` hold intermediates.
+Clearing them is safe between jobs; `data/output` and `data/uploads` hold work you
+likely wanted to keep.
 
-Ensure Railway has `GEMINI_API_KEY`, `CORS_ORIGINS` including your Vercel domain, and `APP_URL=https://infiniteugc.io`.
+## What this release does not have
 
-## Enterprise checklist
-
-- [ ] Postgres (`DATABASE_URL`) — Supabase or self-managed
-- [ ] `JWT_SECRET` unique per environment
-- [ ] `CORS_ORIGINS` lists exact UI origins (not `*` in production)
-- [ ] `APP_URL` matches user-facing URL (password reset emails)
-- [ ] `GEMINI_API_KEY` for Clone Reel / analyst
-- [ ] Optional: `ATLASCLOUD_API_KEY` / `REPLICATE_API_TOKEN` for video generation
-- [ ] `INSTAGRAM_COOKIES` if scraping IG reels by URL
-- [ ] Gunicorn timeout ≥ 300s for long Clone Reel requests (default 1200s in Procfile)
-- [ ] Ship `.cursor/skills/seedance-ugc-prompts/SKILL.md` in the deploy bundle
+No sign-up, login, passwords or sessions. No plans, credits or paywalls. No admin
+panel behind a role check. No usage reporting to the authors. One instance, one
+local user, your keys, your data, AGPL-3.0.
