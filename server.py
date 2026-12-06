@@ -302,6 +302,24 @@ def broll_storage_proxy(subpath: str = ""):
     return proxy_broll_storage(subpath)
 
 
+def _serving_port() -> int:
+    """The port this process is actually listening on.
+
+    ``PORT`` is configuration, not the socket: gunicorn's ``--bind`` overrides it,
+    and some hosts export ``PORT=0`` to mean "assign one". The WSGI server fills
+    ``SERVER_PORT`` from the socket that accepted the request, so prefer that and
+    fall back to ``PORT`` only when a server leaves it unset.
+    """
+    for candidate in (request.environ.get("SERVER_PORT"), os.environ.get("PORT")):
+        try:
+            port = int(str(candidate).strip())
+        except (TypeError, ValueError):
+            continue
+        if port > 0:
+            return port
+    return 5055
+
+
 @app.get("/api/health")
 def api_health():
     import shutil
@@ -359,7 +377,7 @@ def api_health():
         },
         "instagram_download": ig_status,
         "deployment": {
-            "port": int(os.environ.get("PORT", 5055)),
+            "port": _serving_port(),
             "app_url": os.environ.get("APP_URL", "http://localhost:5173"),
         },
     }
