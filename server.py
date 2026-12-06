@@ -176,8 +176,22 @@ def _save_avatar_file(filename: str, data: bytes, content_type: str) -> dict:
     return out
 
 
+def _max_upload_bytes() -> int:
+    """Per-request body cap. ``MAX_UPLOAD_MB`` overrides the 50 MB default.
+
+    A non-numeric or non-positive value keeps the default rather than lifting the
+    cap by accident. Keep the proxy's ``client_max_body_size`` at or above it.
+    """
+    raw = (os.environ.get("MAX_UPLOAD_MB") or "").strip()
+    try:
+        mb = float(raw)
+    except ValueError:
+        return 50 * 1024 * 1024
+    return int(mb * 1024 * 1024) if mb > 0 else 50 * 1024 * 1024
+
+
 app = Flask(__name__, template_folder=str(ROOT / "templates"), static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB upload cap
+app.config["MAX_CONTENT_LENGTH"] = _max_upload_bytes()
 
 CORS(app, origins=build_cors_origins(), supports_credentials=True)
 limiter = Limiter(get_remote_address, app=app,

@@ -195,11 +195,20 @@ services:
 Apply them with `docker compose up -d`, which recreates the container. Data and
 saved keys survive because they live in the volumes.
 
-Uploads are capped by the app, not only by nginx. `server.py` sets
-`MAX_CONTENT_LENGTH` to 50 MB for every request, so a larger body gets a 413 from
-the app even though the b-roll location in the nginx config allows 500 MB. To
-accept bigger files, raise `MAX_CONTENT_LENGTH` in `server.py`, rebuild, and keep
-`client_max_body_size` at or above the same number.
+Uploads are capped twice: nginx's `client_max_body_size` (50 MB, and 500 MB under
+`/broll-api/`) and the app's own limit, `MAX_UPLOAD_MB`, which defaults to 50. The
+app limit wins, so a 60 MB b-roll upload still gets a 413 from the app until you
+raise it:
+
+```yaml
+services:
+  infinite-ugc:
+    environment:
+      MAX_UPLOAD_MB: 500
+```
+
+Keep `client_max_body_size` in the nginx config at or above whatever you set, and
+apply the change with `docker compose up -d`; no rebuild is needed.
 
 Keep the shipped port mapping, `- "127.0.0.1:8080:8080"`. It publishes the app on
 loopback only, which is what lets nginx reach it without exposing the
@@ -247,6 +256,7 @@ server is not part of the shipped app.
 | `PORT` | `5055` (`8080` in the image) | Port `python server.py` and the internal callbacks use; gunicorn's bind comes from `--bind` |
 | `APP_URL` | unset | Absolute base URL used in generated links and emails |
 | `CORS_ORIGINS` | unset | Comma-separated allowed browser origins |
+| `MAX_UPLOAD_MB` | `50` | Largest request body the app accepts; keep nginx `client_max_body_size` at or above it |
 | `BYOK_ENV_PATH` | `<repo>/.env` | Dotenv file holding saved provider keys |
 | `DATA_DIR` | `<repo>/data` | Root for the database and media subdirectories |
 | `INSTANCE_USER_NAME` | `Local Owner` | Display name of the single local user |
