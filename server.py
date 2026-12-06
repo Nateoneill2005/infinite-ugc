@@ -302,6 +302,17 @@ def broll_storage_proxy(subpath: str = ""):
     return proxy_broll_storage(subpath)
 
 
+_LAST_SERVING_PORT: int | None = None
+
+
+def _positive_port(value) -> int | None:
+    try:
+        port = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return port if port > 0 else None
+
+
 def _serving_port() -> int:
     """The port this process is actually listening on.
 
@@ -310,14 +321,20 @@ def _serving_port() -> int:
     ``SERVER_PORT`` from the socket that accepted the request, so prefer that and
     fall back to ``PORT`` only when a server leaves it unset.
     """
-    for candidate in (request.environ.get("SERVER_PORT"), os.environ.get("PORT")):
-        try:
-            port = int(str(candidate).strip())
-        except (TypeError, ValueError):
-            continue
-        if port > 0:
-            return port
-    return 5055
+    global _LAST_SERVING_PORT
+    port = _positive_port(request.environ.get("SERVER_PORT")) or _positive_port(
+        os.environ.get("PORT")
+    )
+    if port:
+        _LAST_SERVING_PORT = port
+        return port
+    return _LAST_SERVING_PORT or 5055
+
+
+@app.before_request
+def _remember_serving_port():
+    """Record the socket port so worker threads can aim callbacks at it."""
+    _serving_port()
 
 
 @app.get("/api/health")
@@ -3189,8 +3206,13 @@ def _ugc_studio_generate_ideas(prompt: str, count: int = 5, niche: str = "") -> 
 
 
 def _internal_api_url(path: str) -> str:
-    """Loopback URL for in-process worker callbacks (Railway uses $PORT, not 5055)."""
-    port = int(os.environ.get("PORT", 5055))
+    """Loopback URL for in-process worker callbacks (Railway uses $PORT, not 5055).
+
+    These run on worker threads, where there is no request to read ``SERVER_PORT``
+    from, so use the port the last served request reported and fall back to
+    ``PORT``. A wrong port here means the callback hits nothing and the job stalls.
+    """
+    port = _LAST_SERVING_PORT or _positive_port(os.environ.get("PORT")) or 5055
     return f"http://127.0.0.1:{port}{path}"
 
 
