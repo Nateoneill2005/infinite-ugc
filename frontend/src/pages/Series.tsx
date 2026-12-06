@@ -10,6 +10,7 @@ import {
   Search,
   Clock,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   series as api,
   type Series,
@@ -94,9 +95,10 @@ export default function SeriesPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Series
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -112,6 +114,7 @@ export default function SeriesPage() {
           New series
         </Button>
       </div>
+      </BlurFade>
 
       {/* Create form */}
       {creating && (
@@ -200,13 +203,13 @@ export default function SeriesPage() {
                       loadEpisodes(s.id);
                     }
                   }}
-                  className="w-full flex items-center gap-4 px-4 py-3 hover:bg-white/[0.02] transition text-left"
+                  className="w-full flex items-center gap-4 px-4 py-3 hover:bg-zinc-50 transition text-left"
                 >
-                  <div className="p-2 rounded-lg bg-violet-500/10 text-violet-400">
+                  <div className="p-2 rounded-lg bg-zinc-100 text-[#1e40af]">
                     <Layers className="h-4 w-4" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-semibold text-zinc-100">
+                    <div className="text-[13px] font-semibold text-zinc-900">
                       {s.name}
                     </div>
                     {s.description && (
@@ -258,12 +261,12 @@ export default function SeriesPage() {
                         <Link
                           key={ep.id}
                           to={`/episodes/${ep.id}`}
-                          className="flex items-center gap-3 p-2 rounded-lg hover:bg-white/[0.04] transition"
+                          className="flex items-center gap-3 p-2 rounded-lg hover:bg-zinc-100 transition"
                         >
                           <span className="text-[10px] text-zinc-600 tnum w-6 text-right">
                             #{ep.id}
                           </span>
-                          <span className="text-[12px] text-zinc-300 flex-1 truncate">
+                          <span className="text-[12px] text-zinc-700 flex-1 truncate">
                             {ep.title}
                           </span>
                           <StatusPill status={ep.status} />

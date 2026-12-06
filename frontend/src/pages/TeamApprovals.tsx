@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Plus, Trash2, Check, X, Clock, UserPlus, Shield,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   team, approvals, creatives,
   type TeamMember, type ApprovalRequest, type AdCreative,
@@ -36,12 +37,16 @@ export default function TeamApprovalsPage() {
   });
 
   const load = useCallback(async () => {
-    const [m, a, c] = await Promise.all([
-      team.list(), approvals.list(), creatives.list(),
-    ]);
-    setMembers(m);
-    setApprovalList(a);
-    setCreativeList(c);
+    try {
+      const [m, a, c] = await Promise.all([
+        team.list(), approvals.list(), creatives.list(),
+      ]);
+      setMembers(m);
+      setApprovalList(a);
+      setCreativeList(c);
+    } catch {
+      // Silent fail — page will show empty state
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -96,9 +101,10 @@ export default function TeamApprovalsPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Team & Approvals
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -110,8 +116,8 @@ export default function TeamApprovalsPage() {
             onClick={() => setTab("team")}
             className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition ${
               tab === "team"
-                ? "bg-violet-500/20 text-violet-300"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-700"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
           >
             Team
@@ -120,14 +126,15 @@ export default function TeamApprovalsPage() {
             onClick={() => setTab("approvals")}
             className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition ${
               tab === "approvals"
-                ? "bg-violet-500/20 text-violet-300"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-700"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
           >
             Approvals
           </button>
         </div>
       </div>
+      </BlurFade>
 
       {tab === "team" && (
         <>
@@ -141,19 +148,19 @@ export default function TeamApprovalsPage() {
             <Card className="p-4 space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <input
-                  className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+                  className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
                   placeholder="Name"
                   value={memberForm.name}
                   onChange={(e) => setMemberForm({ ...memberForm, name: e.target.value })}
                 />
                 <input
-                  className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+                  className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
                   placeholder="Email"
                   value={memberForm.email}
                   onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
                 />
                 <select
-                  className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+                  className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
                   value={memberForm.role}
                   onChange={(e) => setMemberForm({ ...memberForm, role: e.target.value })}
                 >
@@ -176,11 +183,11 @@ export default function TeamApprovalsPage() {
                   {m.name.charAt(0).toUpperCase()}
                 </div>
                 <div className="flex-1">
-                  <div className="text-[13px] font-semibold text-zinc-100">{m.name}</div>
+                  <div className="text-[13px] font-semibold text-zinc-900">{m.name}</div>
                   <div className="text-[11px] text-zinc-500">{m.email}</div>
                 </div>
                 <select
-                  className="px-2 py-1 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-200 text-[11px]"
+                  className="px-2 py-1 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-800 text-[11px]"
                   value={m.role}
                   onChange={(e) => handleRoleChange(m.id, e.target.value)}
                 >
@@ -215,7 +222,7 @@ export default function TeamApprovalsPage() {
             <Card className="p-4 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <select
-                  className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+                  className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
                   value={approvalForm.creative_id}
                   onChange={(e) =>
                     setApprovalForm({ ...approvalForm, creative_id: Number(e.target.value) })
@@ -227,7 +234,7 @@ export default function TeamApprovalsPage() {
                   ))}
                 </select>
                 <select
-                  className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+                  className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
                   value={approvalForm.reviewer_id}
                   onChange={(e) =>
                     setApprovalForm({ ...approvalForm, reviewer_id: Number(e.target.value) })
@@ -240,7 +247,7 @@ export default function TeamApprovalsPage() {
                 </select>
               </div>
               <textarea
-                className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px] h-16"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px] h-16"
                 placeholder="Note for reviewer..."
                 value={approvalForm.note}
                 onChange={(e) => setApprovalForm({ ...approvalForm, note: e.target.value })}
@@ -262,7 +269,7 @@ export default function TeamApprovalsPage() {
                     {a.status}
                   </span>
                   <div className="flex-1">
-                    <div className="text-[13px] font-medium text-zinc-200">
+                    <div className="text-[13px] font-medium text-zinc-800">
                       {creative?.name || `Creative #${a.creative_id}`}
                     </div>
                     <div className="text-[10px] text-zinc-500">

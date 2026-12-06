@@ -1,6 +1,7 @@
 /** Hook Generator — AI generates batch hook variants from a single ad script. */
 import { useState, useEffect, useCallback } from "react";
 import { Sparkles, Trash2, Copy, Zap, ChevronDown, ChevronUp } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   adHooks,
   clients,
@@ -8,13 +9,18 @@ import {
   type AdHookVariant,
   type ClientWorkspace,
 } from "@/lib/api";
-import { Button, Card, SectionHeader, toast } from "@/components/ui";
+import { Button, Card, SectionHeader, Skeleton, EmptyState, toast } from "@/components/ui";
+import { BrandOptionalSelect } from "@/components/BrandSelect";
+import { brandDisplayName } from "@/lib/brandLabels";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 export default function HookGeneratorPage() {
-  const [records, setRecords] = useState<AdHookRecord[]>([]);
+  const [records, setRecords] = useState<AdHookRecord[] | null>(null);
   const [clientList, setClientList] = useState<ClientWorkspace[]>([]);
   const [generating, setGenerating] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     product_name: "",
     script: "",
@@ -23,9 +29,15 @@ export default function HookGeneratorPage() {
   });
 
   const load = useCallback(async () => {
-    const [h, c] = await Promise.all([adHooks.list(), clients.list()]);
-    setRecords(h);
-    setClientList(c);
+    try {
+      const [h, c] = await Promise.all([adHooks.list(), clients.list()]);
+      setRecords(h);
+      setClientList(c);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load hooks");
+      setRecords([]);
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -56,10 +68,15 @@ export default function HookGeneratorPage() {
   }
 
   async function handleDelete(id: number) {
-    await adHooks.delete(id);
-    setExpanded(null);
-    toast({ title: "Deleted", tone: "amber" });
-    load();
+    try {
+      await adHooks.delete(id);
+      setExpanded(null);
+      setDeleteTarget(null);
+      toast({ title: "Deleted", tone: "amber" });
+      load();
+    } catch (e) {
+      toast({ title: "Delete failed", description: e instanceof Error ? e.message : "", tone: "rose" });
+    }
   }
 
   const hookTypeColors: Record<string, string> = {
@@ -77,14 +94,16 @@ export default function HookGeneratorPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
           Hook Generator
         </h1>
         <p className="text-[13px] text-zinc-500 mt-1">
           1 script &rarr; 10+ hook variants &rarr; batch test on Meta/TikTok
         </p>
       </div>
+      </BlurFade>
 
       {/* Generator form */}
       <Card className="p-4 space-y-3">
@@ -94,29 +113,21 @@ export default function HookGeneratorPage() {
         />
         <div className="grid grid-cols-2 gap-3">
           <input
-            className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+            className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
             placeholder="Product name"
             value={form.product_name}
             onChange={(e) => setForm({ ...form, product_name: e.target.value })}
           />
           <div className="flex gap-2">
+            <BrandOptionalSelect
+              compact
+              className="flex-1"
+              value={form.client_id}
+              onChange={(client_id) => setForm({ ...form, client_id })}
+              brands={clientList}
+            />
             <select
-              className="flex-1 px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
-              value={form.client_id ?? ""}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  client_id: e.target.value ? Number(e.target.value) : undefined,
-                })
-              }
-            >
-              <option value="">No client</option>
-              {clientList.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <select
-              className="w-24 px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="w-24 px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               value={form.num_hooks}
               onChange={(e) => setForm({ ...form, num_hooks: Number(e.target.value) })}
             >
@@ -127,7 +138,7 @@ export default function HookGeneratorPage() {
           </div>
         </div>
         <textarea
-          className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px] h-32"
+          className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px] h-32"
           placeholder="Paste your base ad script here... AI will generate different hook openings for A/B testing"
           value={form.script}
           onChange={(e) => setForm({ ...form, script: e.target.value })}
@@ -139,35 +150,49 @@ export default function HookGeneratorPage() {
       </Card>
 
       {/* Previous generations */}
+      {records === null ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-20 rounded-xl" />
+          ))}
+        </div>
+      ) : records.length === 0 ? (
+        <Card className="p-0">
+          <EmptyState
+            icon={<Zap className="h-6 w-6" />}
+            title="No hook sets generated yet"
+            description="Paste an ad script above and generate your first batch of hook variants."
+          />
+        </Card>
+      ) : (
       <div className="space-y-3">
         {records.map((rec) => {
           const isExpanded = expanded === rec.id;
-          const client = clientList.find((c) => c.id === rec.client_id);
           return (
             <Card key={rec.id} className="overflow-hidden">
               <div
                 role="button"
                 tabIndex={0}
-                className="flex items-center justify-between p-4 cursor-pointer hover:bg-white/[0.02] transition"
+                className="flex items-center justify-between p-4 cursor-pointer hover:bg-zinc-50 transition"
                 onClick={() => setExpanded(isExpanded ? null : rec.id)}
                 onKeyDown={(e) => e.key === "Enter" && setExpanded(isExpanded ? null : rec.id)}
               >
                 <div className="flex items-center gap-3">
                   <Zap className="h-4 w-4 text-amber-400" />
                   <div>
-                    <h3 className="text-[13px] font-semibold text-zinc-100">
+                    <h3 className="text-[13px] font-semibold text-zinc-900">
                       {rec.product_name}
                     </h3>
                     <p className="text-[11px] text-zinc-500">
                       {rec.hooks.length} hooks &middot;{" "}
-                      {client ? client.name : "No client"} &middot;{" "}
+                      {brandDisplayName(rec.client_id, clientList)} &middot;{" "}
                       {new Date(rec.created_at * 1000).toLocaleDateString()}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={(e) => { e.stopPropagation(); handleDelete(rec.id); }}
+                    onClick={(e) => { e.stopPropagation(); setDeleteTarget(rec.id); }}
                     className="p-1 text-zinc-600 hover:text-red-400 transition"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -190,7 +215,7 @@ export default function HookGeneratorPage() {
                     {rec.hooks.map((hook, i) => (
                       <div
                         key={i}
-                        className="p-3 rounded-lg bg-white/[0.02] border border-white/[0.04] space-y-2"
+                        className="p-3 rounded-lg bg-zinc-50 border border-white/[0.04] space-y-2"
                       >
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
@@ -200,7 +225,7 @@ export default function HookGeneratorPage() {
                             <span
                               className={`text-[9px] px-1.5 py-0.5 rounded-full font-semibold uppercase ${
                                 hookTypeColors[hook.type.toLowerCase()] ||
-                                "bg-zinc-500/20 text-zinc-300"
+                                "bg-zinc-500/20 text-zinc-700"
                               }`}
                             >
                               {hook.type}
@@ -210,18 +235,18 @@ export default function HookGeneratorPage() {
                             <span className="text-[10px] text-zinc-500">
                               est. CTR: {hook.estimated_ctr}
                             </span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.04] text-zinc-500">
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">
                               {hook.best_for}
                             </span>
                             <button
                               onClick={() => copyHook(hook)}
-                              className="p-1 text-zinc-600 hover:text-zinc-300 transition"
+                              className="p-1 text-zinc-600 hover:text-zinc-700 transition"
                             >
                               <Copy className="h-3 w-3" />
                             </button>
                           </div>
                         </div>
-                        <p className="text-[12px] text-zinc-200 font-medium leading-relaxed">
+                        <p className="text-[12px] text-zinc-800 font-medium leading-relaxed">
                           &ldquo;{hook.hook_text}&rdquo;
                         </p>
                         <p className="text-[11px] text-zinc-500 leading-relaxed line-clamp-3">
@@ -236,6 +261,23 @@ export default function HookGeneratorPage() {
           );
         })}
       </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg bg-rose-500/10 border border-rose-500/20 px-4 py-3 text-[13px] text-rose-300">
+          {error}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Delete hook record?"
+        description="This will permanently delete this hook generation and all its variants."
+        confirmLabel="Delete"
+        variant="danger"
+        onConfirm={() => deleteTarget && handleDelete(deleteTarget)}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

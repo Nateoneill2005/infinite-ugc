@@ -11,8 +11,12 @@ import {
   Type,
   MessageSquare,
   Target,
+  Globe,
+  Building2,
+  Loader2,
 } from "lucide-react";
-import { brandKits, type BrandKit } from "@/lib/api";
+import { BlurFade } from "@/components/ui/blur-fade";
+import { brandKits, onboarding, type BrandKit, type CompanyKb } from "@/lib/api";
 import {
   Button,
   Card,
@@ -72,9 +76,10 @@ export default function BrandKitPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1300px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Brand Kit
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -89,6 +94,7 @@ export default function BrandKitPage() {
           New brand kit
         </Button>
       </div>
+      </BlurFade>
 
       {kits === null ? (
         <div className="grid grid-cols-[260px_1fr] gap-4">
@@ -126,19 +132,19 @@ export default function BrandKitPage() {
                 }}
                 className={`relative w-full text-left p-3 rounded-xl ring-1 transition ${
                   selected?.id === k.id
-                    ? "bg-violet-500/[0.08] ring-violet-500/40"
-                    : "bg-ink-900/40 hover:bg-ink-900/60 ring-white/[0.06]"
+                    ? "bg-zinc-900/[0.08] ring-zinc-400"
+                    : "bg-ink-900/40 hover:bg-ink-900/60 ring-zinc-200"
                 }`}
               >
                 {k.is_active === 1 && (
                   <BorderBeam duration={6} size={120} />
                 )}
                 <div className="flex items-center justify-between mb-2">
-                  <div className="text-[13px] font-semibold text-zinc-100 truncate">
+                  <div className="text-[13px] font-semibold text-zinc-900 truncate">
                     {k.name}
                   </div>
                   {k.is_active === 1 && (
-                    <Star className="h-3 w-3 text-violet-400 fill-violet-400 shrink-0" />
+                    <Star className="h-3 w-3 text-[#1e40af] fill-violet-400 shrink-0" />
                   )}
                 </div>
                 {k.description && (
@@ -150,7 +156,7 @@ export default function BrandKitPage() {
                   {k.colors.slice(0, 5).map((c, i) => (
                     <div
                       key={i}
-                      className="h-4 w-4 rounded-full ring-1 ring-white/[0.06]"
+                      className="h-4 w-4 rounded-full ring-1 ring-zinc-200"
                       style={{ background: c }}
                     />
                   ))}
@@ -205,13 +211,72 @@ function BrandKitDetail({
     target_audience: kit.target_audience ?? "",
     do_say: kit.do_say ?? "",
     dont_say: kit.dont_say ?? "",
+    company_website: kit.company_website ?? "",
+    company_name: kit.company_name ?? kit.kb?.company_name ?? "",
+    industry: kit.industry ?? kit.kb?.industry ?? "",
+    product_summary: kit.kb?.product_summary ?? kit.description ?? "",
+    kb: (kit.kb ?? {}) as CompanyKb,
   });
+  const [rescraping, setRescraping] = useState(false);
 
   async function handleSave() {
-    const updated = await brandKits.update(kit.id, form);
+    const payload = {
+      ...form,
+      description: form.product_summary || form.description,
+      kb: {
+        ...form.kb,
+        company_name: form.company_name,
+        industry: form.industry,
+        product_summary: form.product_summary,
+        tone_of_voice: form.tone_of_voice,
+        voice_traits: form.voice_traits,
+        target_audience: form.target_audience,
+        do_say: form.do_say,
+        dont_say: form.dont_say,
+      },
+    };
+    const updated = await brandKits.update(kit.id, payload);
     toast({ title: "Saved", tone: "emerald" });
     setEditing(false);
     onSave(updated);
+  }
+
+  async function handleRescrape() {
+    const url = form.company_website.trim();
+    if (!url) {
+      toast({ title: "Enter a website URL first", tone: "amber" });
+      return;
+    }
+    setRescraping(true);
+    try {
+      const result = await onboarding.analyzeWebsite({
+        url,
+        company_name: form.company_name.trim() || undefined,
+      });
+      const kb = result.kb ?? {};
+      setForm((f) => ({
+        ...f,
+        company_name: kb.company_name ?? f.company_name,
+        industry: kb.industry ?? f.industry,
+        product_summary: kb.product_summary ?? f.product_summary,
+        tone_of_voice: kb.tone_of_voice ?? f.tone_of_voice,
+        voice_traits: kb.voice_traits ?? f.voice_traits,
+        target_audience: kb.target_audience ?? f.target_audience,
+        do_say: kb.do_say ?? f.do_say,
+        dont_say: kb.dont_say ?? f.dont_say,
+        kb: { ...f.kb, ...kb },
+      }));
+      setEditing(true);
+      toast({ title: "Website re-analyzed", description: "Review and save changes", tone: "emerald" });
+    } catch (err) {
+      toast({
+        title: "Re-scrape failed",
+        description: err instanceof Error ? err.message : "Check URL or LLM config",
+        tone: "rose",
+      });
+    } finally {
+      setRescraping(false);
+    }
   }
 
   function addColor() {
@@ -234,10 +299,10 @@ function BrandKitDetail({
                 className="input text-xl font-semibold"
               />
             ) : (
-              <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h2 className="text-xl font-semibold tracking-tight text-zinc-900">
                 {kit.name}
                 {kit.is_active === 1 && (
-                  <span className="ml-2 inline-flex items-center gap-1 text-[10.5px] uppercase tracking-wider text-violet-300 bg-violet-500/[0.1] px-2 py-0.5 rounded-md">
+                  <span className="ml-2 inline-flex items-center gap-1 text-[10.5px] uppercase tracking-wider text-zinc-700 bg-zinc-900/[0.1] px-2 py-0.5 rounded-md">
                     <Check className="h-2.5 w-2.5" /> Active
                   </span>
                 )}
@@ -304,6 +369,89 @@ function BrandKitDetail({
           </div>
         </div>
 
+        <Section
+          icon={<Building2 className="h-3.5 w-3.5" />}
+          title="Company knowledge"
+          className="mb-5 md:col-span-2"
+        >
+          <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Website</div>
+                {editing ? (
+                  <input
+                    value={form.company_website}
+                    onChange={(e) => setForm({ ...form, company_website: e.target.value })}
+                    placeholder="https://yourcompany.com"
+                    className="input text-[12px]"
+                  />
+                ) : (
+                  <p className="text-[12.5px] text-zinc-700 flex items-center gap-1.5">
+                    <Globe className="h-3 w-3 text-zinc-400" />
+                    {form.company_website || (
+                      <span className="text-zinc-500 italic">Not set</span>
+                    )}
+                  </p>
+                )}
+              </div>
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Company</div>
+                {editing ? (
+                  <input
+                    value={form.company_name}
+                    onChange={(e) => setForm({ ...form, company_name: e.target.value })}
+                    className="input text-[12px]"
+                  />
+                ) : (
+                  <p className="text-[12.5px] text-zinc-700">
+                    {form.company_name || (
+                      <span className="text-zinc-500 italic">Not set</span>
+                    )}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Product summary</div>
+              {editing ? (
+                <textarea
+                  value={form.product_summary}
+                  onChange={(e) => setForm({ ...form, product_summary: e.target.value })}
+                  rows={2}
+                  className="input resize-none text-[12px]"
+                />
+              ) : (
+                <p className="text-[12.5px] text-zinc-700">
+                  {form.product_summary || (
+                    <span className="text-zinc-500 italic">Not set — Operator uses this for context</span>
+                  )}
+                </p>
+              )}
+            </div>
+            {!editing && form.kb?.key_benefits && form.kb.key_benefits.length > 0 && (
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Key benefits</div>
+                <ul className="text-[12px] text-zinc-600 list-disc pl-4 space-y-0.5">
+                  {form.kb.key_benefits.slice(0, 5).map((b) => (
+                    <li key={b}>{b}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={rescraping || !form.company_website.trim()}
+                icon={rescraping ? <Loader2 className="h-3 w-3 animate-spin" /> : <Globe className="h-3 w-3" />}
+                onClick={handleRescrape}
+              >
+                {rescraping ? "Analyzing…" : "Re-scrape website"}
+              </Button>
+            </div>
+          </div>
+        </Section>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Colors */}
           <Section icon={<Palette className="h-3.5 w-3.5" />} title="Colors">
@@ -319,11 +467,11 @@ function BrandKitDetail({
                         next[i] = e.target.value;
                         setForm({ ...form, colors: next });
                       }}
-                      className="h-9 w-9 rounded-lg ring-1 ring-white/[0.08] cursor-pointer bg-transparent"
+                      className="h-9 w-9 rounded-lg ring-1 ring-zinc-200 cursor-pointer bg-transparent"
                     />
                   ) : (
                     <div
-                      className="h-9 w-9 rounded-lg ring-1 ring-white/[0.08]"
+                      className="h-9 w-9 rounded-lg ring-1 ring-zinc-200"
                       style={{ background: c }}
                     />
                   )}
@@ -335,7 +483,7 @@ function BrandKitDetail({
               {editing && (
                 <button
                   onClick={addColor}
-                  className="h-9 w-9 rounded-lg border border-dashed border-white/[0.1] flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:border-white/[0.2] transition"
+                  className="h-9 w-9 rounded-lg border border-dashed border-zinc-300 flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:border-white/[0.2] transition"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -370,7 +518,7 @@ function BrandKitDetail({
                   form.fonts.map((f) => (
                     <span
                       key={f}
-                      className="px-2 py-1 text-[11.5px] rounded-md bg-white/[0.04] ring-1 ring-white/[0.06] text-zinc-300"
+                      className="px-2 py-1 text-[11.5px] rounded-md bg-zinc-100 ring-1 ring-zinc-200 text-zinc-700"
                       style={{ fontFamily: f }}
                     >
                       {f}
@@ -398,7 +546,7 @@ function BrandKitDetail({
                 className="input resize-none"
               />
             ) : (
-              <p className="text-[12.5px] text-zinc-300 text-pretty">
+              <p className="text-[12.5px] text-zinc-700 text-pretty">
                 {form.tone_of_voice || (
                   <span className="text-zinc-700 italic">Not set</span>
                 )}
@@ -418,7 +566,7 @@ function BrandKitDetail({
                 className="input"
               />
             ) : (
-              <p className="text-[12.5px] text-zinc-300">
+              <p className="text-[12.5px] text-zinc-700">
                 {form.voice_traits || (
                   <span className="text-zinc-700 italic">Not set</span>
                 )}
@@ -438,7 +586,7 @@ function BrandKitDetail({
                 className="input"
               />
             ) : (
-              <p className="text-[12.5px] text-zinc-300">
+              <p className="text-[12.5px] text-zinc-700">
                 {form.target_audience || (
                   <span className="text-zinc-700 italic">Not set</span>
                 )}

@@ -16,6 +16,8 @@ Key finding: og:image on Cantina = video frame capture (not character portrait).
 """
 from __future__ import annotations
 
+import keys as _byok
+
 import json as _json
 import os
 import re
@@ -25,7 +27,6 @@ from pathlib import Path
 
 import requests
 
-ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY")
 ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
 
 
@@ -225,10 +226,10 @@ def extract_audio_concat(video_paths: list[Path], out_audio: Path) -> Path:
 def elevenlabs_clone_voice(name: str, audio_path: Path,
                            description: str = "Cantina character clone") -> str:
     """Upload sample audio to ElevenLabs IVC, return voice_id."""
-    if not ELEVENLABS_API_KEY:
+    if not _byok.get("ELEVENLABS_API_KEY"):
         raise RuntimeError("ELEVENLABS_API_KEY not set")
     url = f"{ELEVENLABS_BASE}/voices/add"
-    headers = {"xi-api-key": ELEVENLABS_API_KEY}
+    headers = {"xi-api-key": _byok.get("ELEVENLABS_API_KEY")}
     files = [("files", (audio_path.name, audio_path.read_bytes(), "audio/mpeg"))]
     data = {"name": name, "description": description}
     r = requests.post(url, headers=headers, files=files, data=data, timeout=300)

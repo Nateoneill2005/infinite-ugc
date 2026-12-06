@@ -1,11 +1,13 @@
 /** Product Interactions — AI avatar holds/shows/demos product via reference images. */
 import { useState, useEffect, useCallback } from "react";
 import { Plus, Trash2, Sparkles, Package, User, Copy } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   productInteractions, clients,
   type ProductInteraction, type ClientWorkspace,
 } from "@/lib/api";
 import { Button, Card, SectionHeader, toast } from "@/components/ui";
+import { BrandOptionalSelect } from "@/components/BrandSelect";
 
 const INTERACTION_TYPES = [
   { id: "hold", label: "Hold Product", desc: "Avatar holds product up to camera" },
@@ -38,12 +40,16 @@ export default function ProductInteractionsPage() {
   });
 
   const load = useCallback(async () => {
-    const [p, c] = await Promise.all([
-      productInteractions.list(),
-      clients.list(),
-    ]);
-    setList(p);
-    setClientList(c);
+    try {
+      const [p, c] = await Promise.all([
+        productInteractions.list(),
+        clients.list(),
+      ]);
+      setList(p);
+      setClientList(c);
+    } catch {
+      // Silent fail
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -88,9 +94,10 @@ export default function ProductInteractionsPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Product Interactions
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -101,6 +108,7 @@ export default function ProductInteractionsPage() {
           <Plus className="h-3.5 w-3.5 mr-1" /> New Interaction
         </Button>
       </div>
+      </BlurFade>
 
       {creating && (
         <Card className="p-4 space-y-3">
@@ -110,23 +118,18 @@ export default function ProductInteractionsPage() {
           />
           <div className="grid grid-cols-2 gap-3">
             <input
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               placeholder="Product name"
               value={form.product_name}
               onChange={(e) => setForm({ ...form, product_name: e.target.value })}
             />
-            <select
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
-              value={form.client_id ?? ""}
-              onChange={(e) =>
-                setForm({ ...form, client_id: e.target.value ? Number(e.target.value) : undefined })
-              }
-            >
-              <option value="">No client</option>
-              {clientList.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
+            <BrandOptionalSelect
+              compact
+              showHint
+              value={form.client_id}
+              onChange={(client_id) => setForm({ ...form, client_id })}
+              brands={clientList}
+            />
           </div>
 
           <div className="grid grid-cols-3 gap-2">
@@ -139,11 +142,11 @@ export default function ProductInteractionsPage() {
                 onKeyDown={(e) => e.key === "Enter" && setForm({ ...form, interaction_type: t.id })}
                 className={`p-3 rounded-lg cursor-pointer transition text-center ${
                   form.interaction_type === t.id
-                    ? "bg-violet-500/15 ring-1 ring-violet-500/40"
-                    : "bg-white/[0.03] hover:bg-white/[0.05]"
+                    ? "bg-zinc-100 ring-1 ring-zinc-400"
+                    : "bg-zinc-50 hover:bg-white/[0.05]"
                 }`}
               >
-                <div className="text-[12px] font-semibold text-zinc-200">{t.label}</div>
+                <div className="text-[12px] font-semibold text-zinc-800">{t.label}</div>
                 <div className="text-[10px] text-zinc-500">{t.desc}</div>
               </div>
             ))}
@@ -151,20 +154,20 @@ export default function ProductInteractionsPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <input
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               placeholder="Product reference image path (optional)"
               value={form.product_ref_image}
               onChange={(e) => setForm({ ...form, product_ref_image: e.target.value })}
             />
             <input
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               placeholder="Avatar reference image path (optional)"
               value={form.avatar_ref_image}
               onChange={(e) => setForm({ ...form, avatar_ref_image: e.target.value })}
             />
           </div>
           <textarea
-            className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px] h-16"
+            className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px] h-16"
             placeholder="Custom prompt instructions (optional)"
             value={form.prompt_override}
             onChange={(e) => setForm({ ...form, prompt_override: e.target.value })}
@@ -193,7 +196,7 @@ export default function ProductInteractionsPage() {
               }`}
             >
               <div className="flex items-center justify-between">
-                <h3 className="text-[13px] font-semibold text-zinc-100">{p.product_name}</h3>
+                <h3 className="text-[13px] font-semibold text-zinc-900">{p.product_name}</h3>
                 <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-semibold uppercase">
                   {interType?.label || p.interaction_type}
                 </span>
@@ -258,16 +261,16 @@ export default function ProductInteractionsPage() {
 
 function PromptBlock({ label, text, onCopy }: { label: string; text: string; onCopy: () => void }) {
   return (
-    <div className="p-3 rounded-lg bg-white/[0.02] border border-white/[0.04]">
+    <div className="p-3 rounded-lg bg-zinc-50 border border-white/[0.04]">
       <div className="flex items-center justify-between mb-1">
         <span className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
           {label}
         </span>
-        <button onClick={onCopy} className="p-1 text-zinc-600 hover:text-zinc-300 transition">
+        <button onClick={onCopy} className="p-1 text-zinc-600 hover:text-zinc-700 transition">
           <Copy className="h-3 w-3" />
         </button>
       </div>
-      <p className="text-[12px] text-zinc-300 leading-relaxed">{text}</p>
+      <p className="text-[12px] text-zinc-700 leading-relaxed">{text}</p>
     </div>
   );
 }

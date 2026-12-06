@@ -3,11 +3,13 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Plus, Trash2, Languages, Check, Clock, RefreshCw, Copy,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   dubbing, creatives,
   type DubbingJob, type AdCreative,
 } from "@/lib/api";
 import { Button, Card, SectionHeader, toast } from "@/components/ui";
+import { trackProductEvent } from "@/hooks/useAnalytics";
 
 export default function DubbingPage() {
   const [languages, setLanguages] = useState<Record<string, string>>({});
@@ -24,20 +26,32 @@ export default function DubbingPage() {
   });
 
   const load = useCallback(async () => {
-    const [l, j, c] = await Promise.all([
-      dubbing.languages(),
-      dubbing.list(),
-      creatives.list(),
-    ]);
-    setLanguages(l);
-    setJobs(j);
-    setCreativeList(c);
+    try {
+      const [l, j, c] = await Promise.all([
+        dubbing.languages(),
+        dubbing.list(),
+        creatives.list(),
+      ]);
+      setLanguages(l);
+      setJobs(j);
+      setCreativeList(c);
+    } catch {
+      // Silent fail
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
   async function handleCreate() {
     if (!form.target_lang) return;
+    trackProductEvent("dubbing_start", {
+      feature: "dubbing",
+      metadata: {
+        source_lang: form.source_lang,
+        target_lang: form.target_lang,
+        has_creative: Boolean(form.creative_id),
+      },
+    });
     const job = await dubbing.create({
       creative_id: form.creative_id,
       target_lang: form.target_lang,
@@ -54,8 +68,14 @@ export default function DubbingPage() {
 
   async function handleTranslate(id: number) {
     setTranslating(true);
+    const translateStartedAt = Date.now();
     try {
       const updated = await dubbing.translate(id);
+      trackProductEvent("dubbing_done", {
+        feature: "dubbing",
+        duration_ms: Date.now() - translateStartedAt,
+        metadata: { job_id: id, target_lang: updated.target_lang },
+      });
       setSelected(updated);
       toast({ title: "Translation complete", tone: "emerald" });
       load();
@@ -94,9 +114,10 @@ export default function DubbingPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Multilingual Dubbing
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -107,13 +128,14 @@ export default function DubbingPage() {
           <Plus className="h-3.5 w-3.5 mr-1" /> New Dub
         </Button>
       </div>
+      </BlurFade>
 
       {/* Language grid */}
       <div className="flex flex-wrap gap-1.5">
         {Object.entries(languages).map(([code, name]) => (
           <span
             key={code}
-            className="text-[10px] px-2 py-1 rounded-lg bg-white/[0.04] text-zinc-500 font-medium"
+            className="text-[10px] px-2 py-1 rounded-lg bg-zinc-100 text-zinc-500 font-medium"
           >
             {name} ({code})
           </span>
@@ -128,7 +150,7 @@ export default function DubbingPage() {
           />
           <div className="grid grid-cols-3 gap-3">
             <select
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               value={form.source_lang}
               onChange={(e) => setForm({ ...form, source_lang: e.target.value })}
             >
@@ -137,7 +159,7 @@ export default function DubbingPage() {
               ))}
             </select>
             <select
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               value={form.target_lang}
               onChange={(e) => setForm({ ...form, target_lang: e.target.value })}
             >
@@ -148,7 +170,7 @@ export default function DubbingPage() {
                 ))}
             </select>
             <select
-              className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
+              className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px]"
               value={form.creative_id ?? ""}
               onChange={(e) =>
                 setForm({ ...form, creative_id: e.target.value ? Number(e.target.value) : undefined })
@@ -161,7 +183,7 @@ export default function DubbingPage() {
             </select>
           </div>
           <textarea
-            className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px] h-24"
+            className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[13px] h-24"
             placeholder="Paste the original transcript / ad script here..."
             value={form.transcript}
             onChange={(e) => setForm({ ...form, transcript: e.target.value })}
@@ -186,14 +208,14 @@ export default function DubbingPage() {
               <div
                 role="button"
                 tabIndex={0}
-                className="flex items-center gap-4 p-4 cursor-pointer hover:bg-white/[0.02] transition"
+                className="flex items-center gap-4 p-4 cursor-pointer hover:bg-zinc-50 transition"
                 onClick={() => setSelected(isSelected ? null : job)}
                 onKeyDown={(e) => e.key === "Enter" && setSelected(isSelected ? null : job)}
               >
                 {statusIcons[job.status] || statusIcons.pending}
-                <Languages className="h-4 w-4 text-violet-400" />
+                <Languages className="h-4 w-4 text-[#1e40af]" />
                 <div className="flex-1">
-                  <div className="text-[13px] font-semibold text-zinc-100">
+                  <div className="text-[13px] font-semibold text-zinc-900">
                     {languages[job.source_lang] || job.source_lang} &rarr;{" "}
                     {languages[job.target_lang] || job.target_lang}
                   </div>
@@ -219,13 +241,13 @@ export default function DubbingPage() {
                       </span>
                     </div>
                     {job.transcript ? (
-                      <p className="text-[12px] text-zinc-300 mt-1 whitespace-pre-wrap">
+                      <p className="text-[12px] text-zinc-700 mt-1 whitespace-pre-wrap">
                         {job.transcript}
                       </p>
                     ) : (
                       <div className="mt-1">
                         <textarea
-                          className="w-full px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[12px] h-20"
+                          className="w-full px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-900 text-[12px] h-20"
                           placeholder="Paste original transcript..."
                           onBlur={(e) => {
                             if (e.target.value.trim()) {
@@ -256,12 +278,12 @@ export default function DubbingPage() {
                         </span>
                         <button
                           onClick={() => copyText(job.translated_text || "")}
-                          className="p-1 text-zinc-600 hover:text-zinc-300 transition"
+                          className="p-1 text-zinc-600 hover:text-zinc-700 transition"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
                       </div>
-                      <p className="text-[12px] text-zinc-200 mt-1 whitespace-pre-wrap p-3 rounded-lg bg-white/[0.02] border border-white/[0.04]">
+                      <p className="text-[12px] text-zinc-800 mt-1 whitespace-pre-wrap p-3 rounded-lg bg-zinc-50 border border-white/[0.04]">
                         {job.translated_text}
                       </p>
                     </div>

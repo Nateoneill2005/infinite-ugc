@@ -62,9 +62,12 @@ export default {
         'in': 'in 0.2s ease-out',
         'marquee': 'marquee var(--duration,30s) linear infinite',
         'marquee-reverse': 'marquee-reverse var(--duration,30s) linear infinite',
+        'marquee-vertical': 'marquee-vertical var(--duration,30s) linear infinite',
         'gradient': 'gradient 4s ease infinite',
         'border-beam': 'border-beam var(--duration,8s) infinite linear',
         'float': 'float 6s ease-in-out infinite',
+        'shimmer-slide': 'shimmer-slide var(--speed,2s) ease-in-out infinite alternate',
+        'spin-around': 'spin-around calc(var(--speed,2s) * 2) infinite linear',
       },
       keyframes: {
         'pulse-ring': {
@@ -97,6 +100,19 @@ export default {
         'float': {
           '0%, 100%': { transform: 'translateY(0)' },
           '50%': { transform: 'translateY(-8px)' },
+        },
+        'marquee-vertical': {
+          'from': { transform: 'translateY(0)' },
+          'to': { transform: 'translateY(-100%)' },
+        },
+        'shimmer-slide': {
+          'to': { transform: 'translate(calc(100cqw - 100%), 0)' },
+        },
+        'spin-around': {
+          '0%': { transform: 'translateZ(0) rotate(0)' },
+          '15%, 35%': { transform: 'translateZ(0) rotate(90deg)' },
+          '65%, 85%': { transform: 'translateZ(0) rotate(270deg)' },
+          '100%': { transform: 'translateZ(0) rotate(360deg)' },
         },
       },
       boxShadow: {

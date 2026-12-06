@@ -16,7 +16,6 @@ import {
   ChevronRight,
   Image as ImageIcon,
   Clock,
-  Layers,
   Copy,
   Check,
   Trash2,
@@ -49,7 +48,8 @@ import {
   useStudioCanvas,
   MusicGenrePicker,
   serializeMusicSelection,
-  AtlasBuildStepper,
+  deserializeMusicSelection,
+  BuildOutputPanel,
   type MusicSelection,
   type MusicVibeHints,
   type StudioFaceReferenceMedia,
@@ -64,6 +64,7 @@ import Balancer from "react-wrap-balancer";
 import { NumberTicker } from "@/components/magic";
 import {
   buildVideoPlanFromClonePrefill,
+  buildVideoPlanFromUrlToAdPrefill,
   consumeStudioConcept,
   consumeStudioSeedanceStyleId,
   consumeSwipeDraft,
@@ -96,6 +97,7 @@ import {
   loadUgcBuildProgress,
   saveUgcBuildProgress,
   clearUgcBuildProgress,
+  UGC_VIDEO_ASPECT_RATIO,
 } from "@/lib/api";
 
 type StudioContextPatch = Partial<OperatorUgcContext>;
@@ -108,6 +110,7 @@ type StudioDraftFromUrlToAd = {
   analysis: UrlToAdResult;
   face_reference_media?: StudioFaceReferenceMedia;
   product_reference_media?: StudioFaceReferenceMedia;
+  music_selection?: Record<string, unknown>;
   studio_prefill: {
     title: string;
     hook: string;
@@ -119,6 +122,16 @@ type StudioDraftFromUrlToAd = {
     seedance_style_id?: string;
     duration_s?: number;
     num_sections?: number;
+    sections?: Array<{
+      id?: string;
+      order?: number;
+      label?: string;
+      script?: string;
+      image_prompt?: string;
+      motion_prompt?: string;
+      duration_s?: number;
+      status?: string;
+    }>;
   };
 };
 
@@ -130,6 +143,7 @@ type StudioDraftFromCloneReel = {
   analysis: string;
   viral_analysis?: Record<string, unknown>;
   face_reference_media?: StudioFaceReferenceMedia;
+  music_selection?: Record<string, unknown>;
   studio_prefill: {
     title: string;
     hook: string;
@@ -221,6 +235,14 @@ function applyDraftFaceReference(
     label: `${base.label} (face)`,
   });
   setAutoFaceCutout(false);
+}
+
+function applyDraftMusicSelection(
+  raw: Record<string, unknown> | undefined,
+  setMusicSelection: Dispatch<SetStateAction<MusicSelection | null>>,
+) {
+  const restored = deserializeMusicSelection(raw);
+  if (restored) setMusicSelection(restored);
 }
 
 function applyUrlToAdProductRef(
@@ -443,8 +465,8 @@ const AI_MODELS: AIModel[] = [
   { id: "kling_3.0", name: "Kling 3.0", category: "video", provider: "Kuaishou", bestFor: "Native dialogue lip-sync, character scenes, drama episodes", speed: "medium", quality: "premium", cost: "$0.10/sec", resolutions: ["720p", "1080p"], native_audio: true, max_duration_s: 15, aspect_ratios: ["9:16", "16:9", "1:1"], replicate_id: "kwaivgi/kling-v3-video" },
   { id: "kling_2.6_pro", name: "Kling 2.6 Pro", category: "video", provider: "Kuaishou", bestFor: "High-quality B-roll, product shots, stable motion", speed: "medium", quality: "high", cost: "$0.05/sec", resolutions: ["720p", "1080p"] },
   { id: "kling_2.5_turbo", name: "Kling 2.5 Turbo", category: "video", provider: "Kuaishou", bestFor: "Fast B-roll, quick iterations, budget video", speed: "fast", quality: "standard", cost: "$0.03/sec", resolutions: ["480p", "720p"] },
-  { id: "seedance_2.0", name: "Seedance 2.0", category: "video", provider: "ByteDance (Atlas)", bestFor: "Character body motion, dance, face-ref consistency, UGC movement", speed: "medium", quality: "premium", cost: "$0.08/sec", resolutions: ["720p", "1080p"], max_duration_s: 10, aspect_ratios: ["9:16", "16:9", "1:1"], atlas_model_id: "bytedance/seedance-2.0-fast/reference-to-video" },
-  { id: "seedance_2.0_fast", name: "Seedance 2.0 Fast", category: "video", provider: "ByteDance (Atlas)", bestFor: "Best default — fast UGC clips, A/B testing, good quality at speed", speed: "fast", quality: "high", cost: "$0.076/sec", resolutions: ["480p", "720p", "1080p"], max_duration_s: 15, aspect_ratios: ["9:16", "16:9", "1:1"], atlas_model_id: "bytedance/seedance-2.0-fast/reference-to-video", replicate_id: "bytedance/seedance-2.0-fast" },
+  { id: "seedance_2.0", name: "Seedance 2.0", category: "video", provider: "ByteDance (Atlas)", bestFor: "Character body motion, dance, face-ref consistency, UGC movement", speed: "medium", quality: "premium", cost: "$0.35/sec", resolutions: ["720p", "1080p"], max_duration_s: 10, aspect_ratios: ["9:16", "16:9", "1:1"], atlas_model_id: "bytedance/seedance-2.0-fast/reference-to-video" },
+  { id: "seedance_2.0_fast", name: "Seedance 2.0 Fast", category: "video", provider: "ByteDance (Atlas)", bestFor: "Best default — fast UGC clips, A/B testing, good quality at speed", speed: "fast", quality: "high", cost: "$0.35/sec", resolutions: ["480p", "720p", "1080p"], max_duration_s: 15, aspect_ratios: ["9:16", "16:9", "1:1"], atlas_model_id: "bytedance/seedance-2.0-fast/reference-to-video", replicate_id: "bytedance/seedance-2.0-fast" },
   { id: "veo_3", name: "Veo 3", category: "video", provider: "Google", bestFor: "Cinematic scenes, product films, best physics & lip-sync, brand ads", speed: "slow", quality: "premium", cost: "$0.15/sec", resolutions: ["720p", "1080p", "4K"], native_audio: true, max_duration_s: 8, aspect_ratios: ["9:16", "16:9", "1:1"] },
   { id: "veo_3.1", name: "Veo 3.1", category: "video", provider: "Google", bestFor: "Faster Veo with slightly lower quality, good balance", speed: "medium", quality: "high", cost: "$0.10/sec", resolutions: ["720p", "1080p"] },
   { id: "veo_3.1_pro", name: "Veo 3.1 Pro", category: "video", provider: "Google", bestFor: "Max quality cinematic, commercials, hero content", speed: "slow", quality: "premium", cost: "$0.20/sec", resolutions: ["1080p", "4K"] },
@@ -1575,6 +1597,7 @@ async function consumeUgcBuildStream(
   if (!reader) throw new Error("No stream");
   const decoder = new TextDecoder();
   let buffer = "";
+  let lastHeartbeatLogAt = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -1585,17 +1608,26 @@ async function consumeUgcBuildStream(
       if (!line.startsWith("data: ")) continue;
       try {
         const payload = JSON.parse(line.slice(6));
+        if (payload.heartbeat) {
+          const now = Date.now();
+          if (now - lastHeartbeatLogAt >= 30_000) {
+            lastHeartbeatLogAt = now;
+            setLogs((prev) => [...prev.slice(-200), "[build] Still working…"]);
+          }
+        }
         if (payload.log) {
           setLogs((prev) => [...prev.slice(-200), payload.log]);
+        }
+        if (payload.episode_id != null && payload.episode_id !== "") {
+          const eid = Number(payload.episode_id);
+          if (Number.isFinite(eid) && eid > 0) {
+            builtEpisodeId = eid;
+            setEpisodeId(eid);
+          }
         }
         if (payload.done) {
           setLogs((prev) => [...prev, `[build] Complete! Status: ${payload.status}`]);
           const status = String(payload.status || "failed");
-          if (status === "done" && payload.episode_id) {
-            const eid = Number(payload.episode_id);
-            builtEpisodeId = eid;
-            setEpisodeId(eid);
-          }
           void Promise.resolve(
             onComplete?.({ episodeId: builtEpisodeId, status }),
           );
@@ -1695,7 +1727,6 @@ function BuildMode({
   const [building, setBuilding] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [episodeId, setEpisodeId] = useState<number | null>(null);
-  const logRef = useRef<HTMLDivElement>(null);
   const faceFileRef = useRef<HTMLInputElement>(null);
   const autoBuildDone = useRef(false);
 
@@ -1726,8 +1757,6 @@ function BuildMode({
   const sceneMediaRefs = mediaRefs.filter((r) => r.role !== "face_cutout");
   const hasImageRefs = sceneMediaRefs.some((r) => r.type === "image" || r.type === "avatar");
   const pickableFaceSources = sceneMediaRefs.filter((r) => r.type === "image" || r.type === "avatar");
-
-  useEffect(() => { logRef.current?.scrollIntoView({ behavior: "smooth" }); }, [logs]);
 
   useEffect(() => {
     if (injectedConcept?.trim()) {
@@ -1838,13 +1867,22 @@ function BuildMode({
       "Building…";
     onBuildStart?.({ title: buildTitle, sectionCount });
     const buildStartedAt = Date.now();
+    const selectedFormat = seedanceStyles.find((s) => s.id === seedanceStyleId);
+    const buildMeta = {
+      section_count: sectionCount,
+      auto_edit: autoEdit,
+      avatar_style: avatarStyle,
+      seedance_style_id: seedanceStyleId,
+      ...(selectedFormat
+        ? { format_id: selectedFormat.id, format_name: selectedFormat.name }
+        : {}),
+      video_model: videoModel,
+      image_model: imageModel,
+      has_plan: Boolean(activePlan?.sections?.length),
+    };
     trackStudioEvent("ugc_build_start", {
-      metadata: {
-        section_count: sectionCount,
-        auto_edit: autoEdit,
-        avatar_style: avatarStyle,
-        has_plan: Boolean(activePlan?.sections?.length),
-      },
+      feature: "ugc_studio",
+      metadata: buildMeta,
     });
 
     try {
@@ -1882,6 +1920,8 @@ function BuildMode({
               concept: concept.trim() || planWithStyle.title || planWithStyle.hook,
               seedance_style_id: seedanceStyleId,
               creative_score: creativeScore ?? undefined,
+              aspect_ratio: UGC_VIDEO_ASPECT_RATIO,
+              format: UGC_VIDEO_ASPECT_RATIO,
               ...buildOpts,
             })
           : await ugcStudio.quickBuild(concept, {
@@ -1890,14 +1930,17 @@ function BuildMode({
               duration_s: duration,
               num_sections: numSections,
               creative_score: creativeScore ?? undefined,
+              aspect_ratio: UGC_VIDEO_ASPECT_RATIO,
+              format: UGC_VIDEO_ASPECT_RATIO,
               ...buildOpts,
             });
 
       const builtId = await consumeUgcBuildStream(resp, setLogs, setEpisodeId, async ({ episodeId, status }) => {
         if (status === "done" && episodeId) {
           trackStudioEvent("ugc_build_done", {
+            feature: "ugc_studio",
             duration_ms: Date.now() - buildStartedAt,
-            metadata: { episode_id: episodeId, status, section_count: sectionCount },
+            metadata: { ...buildMeta, episode_id: episodeId, status },
           });
           onCanvasRefresh?.();
           try {
@@ -1923,8 +1966,9 @@ function BuildMode({
           }
         } else if (episodeId && (status === "error" || status === "failed")) {
           trackStudioEvent("ugc_build_failed", {
+            feature: "ugc_studio",
             duration_ms: Date.now() - buildStartedAt,
-            metadata: { episode_id: episodeId, status, section_count: sectionCount },
+            metadata: { ...buildMeta, episode_id: episodeId, status },
           });
           const { notifyGenerationComplete } = await import("@/lib/generationNotify");
           notifyGenerationComplete({
@@ -1939,8 +1983,9 @@ function BuildMode({
       return builtId;
     } catch (err) {
       trackStudioEvent("ugc_build_failed", {
+        feature: "ugc_studio",
         duration_ms: Date.now() - buildStartedAt,
-        metadata: { error: String(err), section_count: sectionCount },
+        metadata: { ...buildMeta, error: String(err) },
       });
       setLogs((prev) => [...prev, `[error] ${String(err)}`]);
       toast({ title: "Build failed", description: String(err), tone: "rose" });
@@ -2027,10 +2072,10 @@ function BuildMode({
   const wizardLabels = ["Template", "Concept", "Build"] as const;
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-w-0 flex-col md:flex-row overflow-hidden">
       {/* Config */}
-      <div className="w-96 shrink-0 border-r border-zinc-200 overflow-y-auto">
-        <div className="p-6 space-y-5">
+      <div className="w-full md:w-80 lg:w-96 shrink-0 border-b md:border-b-0 md:border-r border-zinc-200 overflow-y-auto overflow-x-hidden min-h-0 max-h-[42vh] md:max-h-none">
+        <div className="p-4 md:p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-gradient-to-br from-emerald-500/15 to-blue-500/15 ring-1 ring-emerald-500/20">
               <Zap className="h-5 w-5 text-emerald-400" />
@@ -2041,7 +2086,7 @@ function BuildMode({
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 min-w-0">
             {wizardLabels.map((label, i) => {
               const step = (i + 1) as 1 | 2 | 3;
               const active = buildStep === step;
@@ -2052,7 +2097,7 @@ function BuildMode({
                   type="button"
                   onClick={() => setBuildStep(step)}
                   className={cn(
-                    "flex-1 rounded-md px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide transition",
+                    "flex-1 min-w-0 rounded-md px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide transition truncate",
                     active
                       ? "bg-zinc-900 text-white"
                       : done
@@ -2478,61 +2523,15 @@ function BuildMode({
         </div>
       </div>
 
-      {/* Build log / preview */}
-      <div className="flex-1 flex flex-col bg-white/30">
-        <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-200">
-          <Layers className="h-3.5 w-3.5 text-zinc-500" />
-          <span className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">Build Output</span>
-          {building && <Loader2 className="h-3 w-3 animate-spin text-blue-400 ml-auto" />}
-        </div>
-        <div className="flex-1 overflow-y-auto overflow-x-auto px-4 py-3 font-mono text-[10px] leading-relaxed space-y-3">
-          {(building || logs.length > 0) && (
-            <AtlasBuildStepper
-              totalSections={
-                activePlan?.sections?.length || numSections || 1
-              }
-              logs={logs}
-              active={building}
-            />
-          )}
-          {logs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
-              <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50 to-zinc-50 ring-1 ring-amber-500/20">
-                <Zap className="h-8 w-8 text-amber-400" />
-              </div>
-              <h3 className="text-lg font-semibold text-zinc-900">
-                <Balancer>Auto-build your video</Balancer>
-              </h3>
-              <p className="text-zinc-500 text-[12px] max-w-sm">
-                <Balancer>Describe your concept, pick a style, and we'll generate the full video end-to-end.</Balancer>
-              </p>
-            </div>
-          ) : (
-            logs.map((line, i) => (
-              <div
-                key={i}
-                className={cn(
-                  "py-px whitespace-pre-wrap break-words max-w-full",
-                  line.includes("[error]") ? "text-red-400"
-                    : line.includes("[build]") ? "text-emerald-400"
-                      : "text-zinc-500",
-                )}
-              >
-                {line}
-              </div>
-            ))
-          )}
-          {episodeId != null && (
-            <a
-              href={`/episodes/${episodeId}`}
-              className="inline-flex items-center gap-1 mt-3 text-[11px] font-semibold text-[#1e40af] hover:underline"
-            >
-              Open episode #{episodeId}
-            </a>
-          )}
-          <div ref={logRef} />
-        </div>
-      </div>
+      {/* Build output */}
+      <BuildOutputPanel
+        building={building}
+        logs={logs}
+        episodeId={episodeId}
+        totalSections={activePlan?.sections?.length || numSections || 1}
+        concept={concept}
+        creativeScore={creativeScore}
+      />
     </div>
   );
 }
@@ -2634,9 +2633,9 @@ function SpyMode() {
   }
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-w-0 flex-col md:flex-row overflow-hidden">
       {/* Left: Search & Config */}
-      <div className="w-96 shrink-0 border-r border-zinc-200 overflow-y-auto">
+      <div className="w-full md:w-80 lg:w-96 shrink-0 border-b md:border-b-0 md:border-r border-zinc-200 overflow-y-auto overflow-x-hidden min-h-0 max-h-[42vh] md:max-h-none">
         <div className="p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-gradient-to-br from-rose-500/15 to-orange-500/15 ring-1 ring-rose-500/20">
@@ -2752,7 +2751,7 @@ function SpyMode() {
       </div>
 
       {/* Right: Results */}
-      <div className="flex-1 flex flex-col bg-white/30 overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 bg-white/30 overflow-hidden md:border-l md:border-zinc-200">
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-200">
           <Eye className="h-3.5 w-3.5 text-zinc-500" />
           <span className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
@@ -3129,6 +3128,7 @@ export default function UGCStudioPage() {
     setMusicSelection(sel);
     if (sel) {
       trackStudioEvent("ugc_music_picked", {
+        feature: "ugc_studio",
         metadata: { source: sel.source, title: sel.title, artist: sel.artist },
       });
     }
@@ -3166,8 +3166,9 @@ export default function UGCStudioPage() {
   );
 
   const handleBuildEnd = useCallback(() => {
+    void refresh();
     clearLocalTiles();
-  }, [clearLocalTiles]);
+  }, [clearLocalTiles, refresh]);
 
   const handleOperatorAfterExecute = useCallback(
     (ctx?: { action?: string; result?: Record<string, unknown> }) => {
@@ -3176,7 +3177,7 @@ export default function UGCStudioPage() {
       const result = ctx?.result;
       if (
         (action === "ugc_quick_build" || action === "ugc_start_build") &&
-        !result?.build_in_progress &&
+        (result?.build_in_progress || result?.build_in_progress == null) &&
         !result?.error
       ) {
         buildPollUntilRef.current = Date.now() + 45 * 60 * 1000;
@@ -3324,41 +3325,29 @@ export default function UGCStudioPage() {
             angle: parsed.studio_prefill.angle || "product demo",
             description: generationPrompt,
           };
-          const clipDur = parsed.studio_prefill.duration_s ?? 15;
-          const plan: VideoPlan = {
-            id: `url-ad-plan-${parsed.id}`,
-            title: idea.title,
-            hook: idea.hook,
-            angle: idea.angle,
-            target_seconds: clipDur,
-            avatar_style: parsed.studio_prefill.avatar_style || "product_demo",
-            status: "draft",
-            sections: [
-              {
-                id: "s1",
-                order: 0,
-                label: "Segment 1",
-                script: idea.hook,
-                image_prompt: "",
-                motion_prompt: generationPrompt,
-                duration_s: clipDur,
-                status: "pending",
-              },
-            ],
-          };
+          const plan = buildVideoPlanFromUrlToAdPrefill(
+            parsed.id,
+            parsed.studio_prefill,
+            generationPrompt,
+          );
+          const numSecs = Math.max(
+            plan.sections.length,
+            parsed.studio_prefill.num_sections ?? 2,
+          );
           setPlanIdea(idea);
           setActivePlan(plan);
+          applyDraftMusicSelection(parsed.music_selection, setMusicSelection);
           setModeContext((prev) => ({
             ...prev,
             studio_mode: "build",
             concept: generationPrompt,
             hook: idea.hook,
             angle: idea.angle,
-            avatar_style: parsed.studio_prefill.avatar_style || "product_demo",
+            avatar_style: parsed.studio_prefill.avatar_style || "ugc_talking_head",
             seedance_style_id:
               parsed.studio_prefill.seedance_style_id || DEFAULT_SEEDANCE_STYLE_ID,
-            duration_s: clipDur,
-            num_sections: parsed.studio_prefill.num_sections ?? 1,
+            duration_s: plan.target_seconds ?? parsed.studio_prefill.duration_s ?? 30,
+            num_sections: numSecs,
             selected_idea: idea,
           }));
           try {
@@ -3416,6 +3405,7 @@ export default function UGCStudioPage() {
         );
         setPlanIdea(idea);
         setActivePlan(plan);
+        applyDraftMusicSelection(parsed.music_selection, setMusicSelection);
         setModeContext((prev) => ({
           ...prev,
           studio_mode: "build",
@@ -3508,50 +3498,36 @@ export default function UGCStudioPage() {
         angle: urlDraft.studio_prefill.angle || "product demo",
         description: generationPrompt || urlDraft.studio_prefill.concept || "",
       };
-      const clipDur = urlDraft.studio_prefill.duration_s ?? 15;
-      if (generationPrompt) {
-        const plan: VideoPlan = {
-          id: `url-ad-plan-${urlDraft.id}`,
-          title: idea.title,
+      if (generationPrompt || urlDraft.studio_prefill.sections?.length) {
+        const plan = buildVideoPlanFromUrlToAdPrefill(
+          urlDraft.id,
+          urlDraft.studio_prefill,
+          generationPrompt,
+        );
+        const numSecs = Math.max(
+          plan.sections.length,
+          urlDraft.studio_prefill.num_sections ?? 2,
+        );
+        setActivePlan(plan);
+        setModeContext((prev) => ({
+          ...prev,
+          studio_mode: "build",
+          concept: generationPrompt || urlDraft.studio_prefill.concept,
           hook: idea.hook,
           angle: idea.angle,
-          target_seconds: clipDur,
-          avatar_style: urlDraft.studio_prefill.avatar_style || "product_demo",
-          status: "draft",
-          sections: [
-            {
-              id: "s1",
-              order: 0,
-              label: "Segment 1",
-              script: idea.hook,
-              image_prompt: "",
-              motion_prompt: generationPrompt,
-              duration_s: clipDur,
-              status: "pending",
-            },
-          ],
-        };
-        setActivePlan(plan);
+          avatar_style: urlDraft.studio_prefill.avatar_style || "ugc_talking_head",
+          seedance_style_id:
+            urlDraft.studio_prefill.seedance_style_id ||
+            DEFAULT_SEEDANCE_STYLE_ID,
+          duration_s: plan.target_seconds ?? urlDraft.studio_prefill.duration_s ?? 30,
+          num_sections: numSecs,
+          selected_idea: idea,
+        }));
       } else {
         setActivePlan(null);
       }
       setPlanIdea(idea);
       setMode("build");
-      setModeContext((prev) => ({
-        ...prev,
-        studio_mode: "build",
-        concept: generationPrompt || urlDraft.studio_prefill.concept,
-        hook: idea.hook,
-        angle: idea.angle,
-        avatar_style:
-          urlDraft.studio_prefill.avatar_style || "product_demo",
-        seedance_style_id:
-          urlDraft.studio_prefill.seedance_style_id ||
-          DEFAULT_SEEDANCE_STYLE_ID,
-        duration_s: clipDur,
-        num_sections: urlDraft.studio_prefill.num_sections ?? 1,
-        selected_idea: idea,
-      }));
     }
 
     try {
@@ -3660,12 +3636,14 @@ export default function UGCStudioPage() {
   function handleOpenWorkflowBuilder(payload: WorkflowHandoffPayload) {
     saveWorkflowHandoff(payload);
     trackStudioEvent("studio_to_workflow_handoff", {
+      feature: "ugc_studio",
       metadata: {
         has_concept: Boolean((payload.concept || "").trim()),
         section_count: payload.sections?.length || payload.num_sections || 0,
         auto_edit: payload.auto_edit !== false,
         has_music: Boolean(payload.music_selection?.title || payload.music_selection?.url),
         avatar_style: payload.avatar_style || "",
+        seedance_style_id: payload.seedance_style_id || "",
       },
     });
     navigate("/pipeline?from=studio");

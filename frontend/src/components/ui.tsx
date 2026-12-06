@@ -74,12 +74,12 @@ export function Card({
 type BadgeTone = "default" | "violet" | "emerald" | "amber" | "rose" | "blue";
 
 const BADGE_TONE: Record<BadgeTone, string> = {
-  default: "bg-white/[0.04] text-zinc-400 ring-white/[0.08]",
-  violet: "bg-violet-500/10 text-violet-300 ring-violet-500/20",
-  emerald: "bg-emerald-500/10 text-emerald-400 ring-emerald-500/20",
-  amber: "bg-amber-500/10 text-amber-400 ring-amber-500/20",
-  rose: "bg-rose-500/10 text-rose-400 ring-rose-500/20",
-  blue: "bg-blue-500/10 text-blue-400 ring-blue-500/20",
+  default: "bg-zinc-100 text-zinc-600 ring-zinc-200",
+  violet: "bg-zinc-100 text-zinc-700 ring-zinc-200",
+  emerald: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+  amber: "bg-amber-50 text-amber-700 ring-amber-200",
+  rose: "bg-rose-50 text-rose-700 ring-rose-200",
+  blue: "bg-blue-50 text-blue-700 ring-blue-200",
 };
 
 export function Badge({
@@ -103,7 +103,7 @@ export function Badge({
             tone === "emerald" ? "bg-emerald-400" :
             tone === "amber" ? "bg-amber-400" :
             tone === "rose" ? "bg-rose-400" :
-            tone === "violet" ? "bg-violet-400" :
+            tone === "violet" ? "bg-zinc-600" :
             tone === "blue" ? "bg-blue-400" : "bg-zinc-400"
           }`}
         />
@@ -155,18 +155,52 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center justify-center py-16 px-6 text-center">
       <div className="relative mb-4">
-        <div className="absolute inset-0 bg-violet-500/10 blur-2xl rounded-full" />
-        <div className="relative inline-flex p-4 rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] text-zinc-400">
+        <div className="relative inline-flex rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-zinc-500">
           {icon}
         </div>
       </div>
-      <h3 className="text-base font-semibold text-zinc-100">{title}</h3>
+      <h3 className="text-base font-semibold text-zinc-900">{title}</h3>
       {description && (
-        <p className="text-sm text-zinc-500 mt-1 max-w-md text-balance">
+        <p className="text-sm text-zinc-600 mt-1 max-w-md text-balance">
           {description}
         </p>
       )}
       {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+// ── Page header (top-level) ─────────────────────────────────────
+
+export function PageHeader({
+  title,
+  description,
+  icon,
+  action,
+}: {
+  title: string;
+  description?: string;
+  icon?: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-4 mb-6">
+      <div className="flex items-start gap-3">
+        {icon && (
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-700">
+            {icon}
+          </div>
+        )}
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
+            {title}
+          </h1>
+          {description && (
+            <p className="text-[13px] text-zinc-600 mt-0.5">{description}</p>
+          )}
+        </div>
+      </div>
+      {action}
     </div>
   );
 }
@@ -185,7 +219,7 @@ export function SectionHeader({
   return (
     <div className="flex items-end justify-between mb-4">
       <div>
-        <h2 className="text-[15px] font-semibold text-zinc-100 tracking-tight">
+        <h2 className="text-[15px] font-semibold text-zinc-900 tracking-tight">
           {title}
         </h2>
         {description && (
@@ -229,7 +263,7 @@ export function Stat({
       {loading ? (
         <Skeleton className="h-8 w-24 mt-2" />
       ) : (
-        <div className="mt-1 text-2xl font-semibold text-zinc-100 tnum tracking-tight">
+        <div className="mt-1 text-2xl font-semibold text-zinc-900 tnum tracking-tight">
           {value}
         </div>
       )}
@@ -276,21 +310,21 @@ export function ToastViewport() {
       {items.map((t) => (
         <div
           key={t.id}
-          className="glass-strong rounded-xl px-4 py-3 shadow-2xl pointer-events-auto min-w-[280px] animate-in"
+          className="glass-strong rounded-xl px-4 py-3 pointer-events-auto min-w-[280px] animate-in"
         >
           <div className="flex items-start gap-2">
             <span
               className={`dot mt-1.5 ${
-                t.tone === "rose" ? "bg-rose-400" :
-                t.tone === "emerald" ? "bg-emerald-400" :
-                t.tone === "amber" ? "bg-amber-400" :
-                "bg-violet-400"
+                t.tone === "rose" ? "bg-rose-500" :
+                t.tone === "emerald" ? "bg-emerald-500" :
+                t.tone === "amber" ? "bg-amber-500" :
+                "bg-zinc-900"
               }`}
             />
             <div>
-              <div className="text-[13px] font-medium text-zinc-100">{t.title}</div>
+              <div className="text-[13px] font-medium text-zinc-900">{t.title}</div>
               {t.description && (
-                <div className="text-[12px] text-zinc-400 mt-0.5">
+                <div className="text-[12px] text-zinc-600 mt-0.5">
                   {t.description}
                 </div>
               )}
@@ -314,15 +348,15 @@ export function Tabs({
   options: { id: string; label: string; count?: number }[];
 }) {
   return (
-    <div className="inline-flex p-1 bg-white/[0.02] ring-1 ring-inset ring-white/[0.06] rounded-lg">
+    <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-1">
       {options.map((opt) => (
         <button
           key={opt.id}
           onClick={() => onChange(opt.id)}
           className={`px-3 h-7 rounded-md text-[12px] font-medium transition-all flex items-center gap-1.5 ${
             value === opt.id
-              ? "bg-white/[0.06] text-zinc-100 shadow-sm"
-              : "text-zinc-500 hover:text-zinc-300"
+              ? "bg-white text-zinc-900 shadow-sm"
+              : "text-zinc-600 hover:text-zinc-900"
           }`}
         >
           {opt.label}
@@ -339,9 +373,9 @@ export function Tabs({
 
 export function Progress({ value }: { value: number }) {
   return (
-    <div className="h-1 w-full bg-white/[0.04] rounded-full overflow-hidden">
+    <div className="h-1 w-full bg-zinc-100 rounded-full overflow-hidden">
       <div
-        className="h-full bg-gradient-to-r from-violet-500 to-violet-400 rounded-full transition-all duration-500"
+        className="h-full bg-zinc-900 rounded-full transition-all duration-500"
         style={{ width: `${Math.max(0, Math.min(100, value))}%` }}
       />
     </div>

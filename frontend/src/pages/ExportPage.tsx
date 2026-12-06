@@ -3,11 +3,13 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Download, Check, AlertCircle, Clock, RefreshCw,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
-  exports, creatives, clients,
+  exports, creatives, clients, apiMediaUrl,
   type ExportJob, type PlatformSpec, type AdCreative, type ClientWorkspace,
 } from "@/lib/api";
 import { Button, Card, SectionHeader, toast } from "@/components/ui";
+import { trackProductEvent } from "@/hooks/useAnalytics";
 
 const PLATFORM_LABELS: Record<string, string> = {
   meta: "Meta (FB/IG)", tiktok: "TikTok", youtube_shorts: "YT Shorts",
@@ -25,16 +27,26 @@ export default function ExportPage() {
   const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
-    const [s, j, c, cl] = await Promise.all([
-      exports.specs(), exports.list(), creatives.list(), clients.list(),
-    ]);
-    setSpecs(s);
-    setJobs(j);
-    setCreativeList(c);
-    setClientList(cl);
+    try {
+      const [s, j, c, cl] = await Promise.all([
+        exports.specs(), exports.list(), creatives.list(), clients.list(),
+      ]);
+      setSpecs(s);
+      setJobs(j);
+      setCreativeList(c);
+      setClientList(cl);
+    } catch {
+      // Silent fail
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!jobs.some((j) => j.status === "pending" || j.status === "processing")) return;
+    const t = window.setInterval(() => { void load(); }, 4000);
+    return () => window.clearInterval(t);
+  }, [jobs, load]);
 
   function toggleCreative(id: number) {
     setSelectedCreatives((prev) =>
@@ -51,8 +63,25 @@ export default function ExportPage() {
   async function handleBulkExport() {
     if (!selectedCreatives.length || !selectedPlatforms.length) return;
     setExporting(true);
+    const exportStartedAt = Date.now();
+    trackProductEvent("export_start", {
+      feature: "ugc_studio",
+      metadata: {
+        creative_count: selectedCreatives.length,
+        platform_count: selectedPlatforms.length,
+        platforms: selectedPlatforms,
+      },
+    });
     try {
       await exports.bulk(selectedCreatives, selectedPlatforms);
+      trackProductEvent("export_done", {
+        feature: "ugc_studio",
+        duration_ms: Date.now() - exportStartedAt,
+        metadata: {
+          creative_count: selectedCreatives.length,
+          platform_count: selectedPlatforms.length,
+        },
+      });
       toast({
         title: `${selectedCreatives.length * selectedPlatforms.length} exports queued`,
         tone: "emerald",
@@ -75,14 +104,16 @@ export default function ExportPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1200px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
           Ad Platform Export
         </h1>
         <p className="text-[13px] text-zinc-500 mt-1">
           Export creatives to Meta, TikTok, YouTube specs — single or bulk
         </p>
       </div>
+      </BlurFade>
 
       {/* Platform specs */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
@@ -95,8 +126,8 @@ export default function ExportPage() {
             onKeyDown={(e) => e.key === "Enter" && togglePlatform(key)}
             className={`p-3 rounded-lg cursor-pointer transition text-[11px] ${
               selectedPlatforms.includes(key)
-                ? "bg-violet-500/15 ring-1 ring-violet-500/40 text-violet-300"
-                : "bg-white/[0.03] text-zinc-500 hover:bg-white/[0.05]"
+                ? "bg-zinc-100 ring-1 ring-zinc-400 text-zinc-700"
+                : "bg-zinc-50 text-zinc-500 hover:bg-white/[0.05]"
             }`}
           >
             <div className="font-semibold text-[12px]">
@@ -105,7 +136,7 @@ export default function ExportPage() {
             <div>Max {spec.max_duration_s}s · {spec.max_file_mb}MB</div>
             <div className="flex gap-1 mt-1">
               {spec.formats.map((f) => (
-                <span key={f} className="px-1 py-0.5 rounded bg-white/[0.06] text-[9px]">
+                <span key={f} className="px-1 py-0.5 rounded bg-zinc-100 text-[9px]">
                   {f}
                 </span>
               ))}
@@ -133,10 +164,10 @@ export default function ExportPage() {
                 className={`p-3 rounded-lg cursor-pointer transition ${
                   selectedCreatives.includes(c.id)
                     ? "bg-emerald-500/15 ring-1 ring-emerald-500/40"
-                    : "bg-white/[0.02] hover:bg-white/[0.04]"
+                    : "bg-zinc-50 hover:bg-zinc-100"
                 }`}
               >
-                <div className="text-[12px] font-medium text-zinc-200">{c.name}</div>
+                <div className="text-[12px] font-medium text-zinc-800">{c.name}</div>
                 <div className="text-[10px] text-zinc-500">
                   {c.platform} · {c.format} · {c.status}
                   {client && ` · ${client.name}`}
@@ -163,10 +194,10 @@ export default function ExportPage() {
             {jobs.map((job) => (
               <div
                 key={job.id}
-                className="flex items-center gap-3 p-2 rounded-lg bg-white/[0.02] text-[11px]"
+                className="flex items-center gap-3 p-2 rounded-lg bg-zinc-50 text-[11px]"
               >
                 {statusIcon[job.status] || statusIcon.pending}
-                <span className="font-medium text-zinc-200">
+                <span className="font-medium text-zinc-800">
                   {PLATFORM_LABELS[job.platform] || job.platform}
                 </span>
                 <span className="text-zinc-500">{job.format}</span>
@@ -174,9 +205,22 @@ export default function ExportPage() {
                 {job.max_duration_s && (
                   <span className="text-zinc-600">≤{job.max_duration_s}s</span>
                 )}
-                <span className="ml-auto text-zinc-600">
-                  {new Date(job.created_at * 1000).toLocaleString()}
-                </span>
+                {job.status === "error" && job.error && (
+                  <span className="text-red-500 truncate max-w-[120px]" title={job.error}>
+                    {job.error}
+                  </span>
+                )}
+                {job.status === "ready" && job.output_path && (
+                  <a
+                    href={apiMediaUrl(`/export/jobs/${job.id}/file`)}
+                    className="inline-flex items-center gap-1 text-emerald-600 hover:underline"
+                    download
+                  >
+                    <Download className="h-3 w-3" />
+                    Download
+                  </a>
+                )}
+                <span className="ml-auto text-zinc-600 capitalize">{job.status}</span>
               </div>
             ))}
           </div>

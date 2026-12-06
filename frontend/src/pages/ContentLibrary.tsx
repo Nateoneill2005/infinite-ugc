@@ -1,32 +1,39 @@
-/** /content-library — Swipe File / Content Library.
- *  Browse & recreate top-performing UGC ads.
- *  Inspired by MakeUGC Content Library + Arcads workflow templates.
- */
-import { useState } from "react";
+/** /content-library — Swipe File: browse winning UGC patterns and workflow templates. */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Search,
   BookOpen,
-  TrendingUp,
   Copy,
   Play,
-  ExternalLink,
-  Filter,
-  Star,
   Bookmark,
   BookmarkCheck,
   Eye,
   Heart,
-  MessageCircle,
-  Share2,
   Flame,
   ChevronRight,
   Layout,
-  FileText,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
-import { Button, toast } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  toast,
+} from "@/components/ui";
+import {
+  contentScraper,
+  winningAds,
+  workflows,
+  type ScrapedContent,
+  type WinningAd,
+  type WorkflowTemplate as ApiWorkflowTemplate,
+} from "@/lib/api";
 import { cn } from "@/lib/cn";
 
-// ── Constants ─────────────────────────────────────────────────
+const SAVED_KEY = "infinite-ugc-swipe-saved";
 
 const CATEGORIES = [
   "All",
@@ -80,6 +87,10 @@ interface SwipeEntry {
   brand: string;
   why_it_works: string;
   script_preview: string;
+  script_label?: string;
+  watched_video?: boolean;
+  analysis_source?: string;
+  visual_notes?: string;
 }
 
 interface WorkflowTemplate {
@@ -92,184 +103,539 @@ interface WorkflowTemplate {
   author: string;
 }
 
-// ── Mock Data ─────────────────────────────────────────────────
+function formatNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`;
+  return String(n);
+}
 
-const MOCK_SWIPES: SwipeEntry[] = [
-  { id: "sw1", title: "POV: Your skin finally clears up", hook: "POV: you stopped listening to dermatologists and did THIS instead", category: "Skincare", format: "POV", platform: "TikTok", duration_label: "15-30s", views: 2400000, likes: 184000, comments: 3200, shares: 12000, engagement_rate: 8.3, thumbnail_color: "#ec4899", brand: "GlowUp Serum", why_it_works: "Contrarian hook + relatable pain point + visual transformation", script_preview: "POV: you stopped listening to dermatologists and did THIS instead...\n\n[Shows bad skin] Three months ago my skin looked like this.\n[Shows product] Then I found this $12 serum.\n[Shows clear skin] And now? People ask if I got a facial.\n\nLink in bio if you want clear skin by next month." },
-  { id: "sw2", title: "I tried every protein powder so you don't have to", hook: "I spent $500 testing 12 protein powders and here's the ONLY one worth buying", category: "Supplements", format: "Comparison", platform: "TikTok", duration_label: "30-60s", views: 5600000, likes: 320000, comments: 8900, shares: 45000, engagement_rate: 6.7, thumbnail_color: "#10b981", brand: "Whey King", why_it_works: "Authority positioning + saves viewer time + specific number hook", script_preview: "I spent $500 testing 12 protein powders so you don't have to.\n\n[Holds up powders] These 4? Tasted like chalk.\nThese 3? Gave me stomach issues.\nThese 2? Way overpriced for what you get.\n\n[Holds winner] This one? 30g protein, tastes like a milkshake, and it's $29.\n\nYou're welcome." },
-  { id: "sw3", title: "Day in my life as a remote founder", hook: "5am morning routine of a founder who makes $50k/month from home", category: "SaaS", format: "Day In My Life", platform: "Reels", duration_label: "60s+", views: 890000, likes: 67000, comments: 1200, shares: 8900, engagement_rate: 8.7, thumbnail_color: "#3b82f6", brand: "BuildFast.io", why_it_works: "Aspirational lifestyle + specific income claim + routine format", script_preview: "5am morning routine of a founder making $50k/month from home.\n\n5:00 — Wake up, no alarm\n5:15 — Cold plunge + journaling\n5:45 — Check MRR dashboard [shows $52k]\n6:00 — Deep work: shipping features\n8:00 — Team standup (async)\n\nThe secret? I built a product people actually need.\nLink in bio." },
-  { id: "sw4", title: "What's in my gym bag", hook: "The $15 Amazon find that changed my workouts forever", category: "Fitness", format: "Unboxing", platform: "TikTok", duration_label: "15-30s", views: 3200000, likes: 245000, comments: 5600, shares: 23000, engagement_rate: 8.5, thumbnail_color: "#f59e0b", brand: "FitGrip Pro", why_it_works: "Curiosity gap + low price anchor + 'forever' claim creates urgency", script_preview: "The $15 Amazon find that changed my workouts forever.\n\n[Opens gym bag] Okay so everyone keeps asking what's in my gym bag.\n[Pulls out product] THIS. It's a wrist grip trainer.\nBefore: I could barely do 5 pull-ups.\nNow: I do 20 without thinking about it.\n\n$15. Link in bio. Thank me later." },
-  { id: "sw5", title: "Finance girl explains investing", hook: "Stop saving money. Here's what rich people do instead.", category: "Finance", format: "Testimonial", platform: "Reels", duration_label: "30-60s", views: 7800000, likes: 560000, comments: 12000, shares: 89000, engagement_rate: 8.5, thumbnail_color: "#8b5cf6", brand: "WealthSimple", why_it_works: "Contrarian hook + authority persona + simple explanation", script_preview: "Stop saving money. Here's what rich people do instead.\n\nI know this sounds crazy but saving money is actually losing money.\nInflation is 3.5%. Your savings account pays 0.5%.\nYou're literally getting poorer every year.\n\nRich people? They invest. Even $50/month.\nI use [app] because it auto-invests your spare change.\n\nStart with $1. Link in bio." },
-  { id: "sw6", title: "Before & after kitchen transformation", hook: "My landlord said I couldn't change anything. Watch this.", category: "Home", format: "Before-After", platform: "TikTok", duration_label: "15-30s", views: 12000000, likes: 890000, comments: 15000, shares: 120000, engagement_rate: 8.5, thumbnail_color: "#ef4444", brand: "RenterStyle", why_it_works: "Rebellion hook + visual transformation + relatable constraint", script_preview: "My landlord said I couldn't change anything. Watch this.\n\n[Shows ugly kitchen] This is what I started with.\n[Peel and stick tiles] $40 Amazon peel-and-stick backsplash.\n[Contact paper] $12 marble contact paper on counters.\n[Shows final] And THIS is my kitchen now.\n\nAll removable. Landlord approved. Links in bio." },
-  { id: "sw7", title: "Get ready with me for a $10k sales call", hook: "Getting ready for a sales call that could change my life", category: "SaaS", format: "Get Ready With Me", platform: "TikTok", duration_label: "30-60s", views: 1800000, likes: 134000, comments: 2800, shares: 15000, engagement_rate: 8.4, thumbnail_color: "#667eea", brand: "CloseIO", why_it_works: "Vulnerability + high stakes + GRWM format drives watch time", script_preview: "Getting ready for a sales call that could change my life.\n\n[Doing makeup] Okay so this prospect is a $10k/month deal.\nI've been working on this for 3 months.\n[Picks outfit] Power blazer. Always.\n[In car] Okay I'm nervous. But I practiced my demo 6 times.\n\n[After call, excited] WE GOT IT. $10K MRR. I'm shaking.\n\nIf you're in sales, the tool I used for my demo is in bio." },
-  { id: "sw8", title: "Street interview: what's your side hustle", hook: "I asked strangers how much they make on the side", category: "Finance", format: "Street Interview", platform: "Shorts", duration_label: "30-60s", views: 4500000, likes: 310000, comments: 7800, shares: 34000, engagement_rate: 7.8, thumbnail_color: "#06b6d4", brand: "Hustlr App", why_it_works: "Social proof + curiosity + multiple stories in one video", script_preview: "I asked strangers in NYC how much they make on the side.\n\nPerson 1: I flip furniture. $2k/month.\nPerson 2: I tutor math online. $800/week.\nPerson 3: I have a print-on-demand store. $5k last month.\nPerson 4: I walk dogs on [app]. $1,200/month just weekends.\n\nThe craziest one? Person 5 made $12k last month reselling sneakers.\n\nWhat's YOUR side hustle? Comment below." },
-  { id: "sw9", title: "Unboxing the viral TikTok dog toy", hook: "My dog has destroyed every toy in 5 minutes. Until now.", category: "Pet", format: "Unboxing", platform: "TikTok", duration_label: "15-30s", views: 9200000, likes: 720000, comments: 18000, shares: 95000, engagement_rate: 9.1, thumbnail_color: "#a855f7", brand: "IndestructiBall", why_it_works: "Pet content + destruction challenge + specific claim", script_preview: "My dog has destroyed every toy in 5 minutes. Until now.\n\n[Shows destroyed toys] RIP to every toy he's ever had.\n[Opens box] This claims to be indestructible.\n[Dog plays aggressively] 10 minutes... still going.\n[24 hours later] IT SURVIVED.\n\nLink in bio. Your aggressive chewer needs this." },
-  { id: "sw10", title: "Story time: fired then made 6 figures", hook: "I got fired on a Monday. By Friday I had my first client.", category: "SaaS", format: "Story Time", platform: "TikTok", duration_label: "60s+", views: 3400000, likes: 267000, comments: 4500, shares: 28000, engagement_rate: 8.8, thumbnail_color: "#f43f5e", brand: "FreelanceOS", why_it_works: "Underdog narrative + specific timeline + emotional stakes", script_preview: "I got fired on a Monday. By Friday I had my first client.\n\nMonday: Boss calls me in. 'We're letting you go.'\nTuesday: Panic. Applied to 30 jobs.\nWednesday: Realized I hated applying. Started freelancing.\nThursday: Posted on LinkedIn what happened. Got 50 DMs.\nFriday: Closed my first $3k client.\n\n6 months later? $14k/month. No boss.\n\nThe tool I use to manage everything? Link in bio." },
-];
+function hashColor(seed: string): string {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
+  const hues = ["#fce7f3", "#d1fae5", "#dbeafe", "#fef3c7", "#ede9fe", "#fee2e2", "#e0e7ff", "#cffafe"];
+  return hues[Math.abs(h) % hues.length];
+}
 
-const MOCK_TEMPLATES: WorkflowTemplate[] = [
-  { id: "wt1", name: "UGC Ad Generator", description: "Script → Avatar → B-Roll → Captions → Music → Export", steps: ["Write/generate script", "Select avatar + emotion", "Generate talking head", "Add B-roll scenes", "Auto-caption (TikTok style)", "Add background music", "Export 9:16"], category: "Standard", uses: 12400, author: "System" },
-  { id: "wt2", name: "Actor Swap Test", description: "Same script, 5 different actors → find the winner", steps: ["Import winning script", "Select 5 diverse actors", "Generate all 5 variations", "Compare side-by-side", "Pick winner by gut + data"], category: "Testing", uses: 8900, author: "System" },
-  { id: "wt3", name: "Hook Variation Machine", description: "1 concept → 10 hooks → 10 videos → find viral hook", steps: ["Enter product concept", "Generate 10 hook variations", "Select avatar", "Batch generate 10 videos", "A/B test on platform"], category: "Testing", uses: 15600, author: "System" },
-  { id: "wt4", name: "B-Roll from Talking Ad", description: "Extract key moments → generate cinematic B-roll", steps: ["Upload talking head video", "AI identifies key moments", "Generate B-roll for each moment", "Composite B-roll over talking head", "Add transitions"], category: "Enhancement", uses: 6700, author: "System" },
-  { id: "wt5", name: "Brand Film Generator", description: "Product URL → full brand story video", steps: ["Paste product URL", "AI scrapes product info", "Generate brand narrative script", "Select cinematic style", "Generate scenes + VO", "Assembly with music"], category: "Premium", uses: 4300, author: "System" },
-  { id: "wt6", name: "Creator Cloner", description: "Upload reference → clone style for all future videos", steps: ["Upload 3-5 reference videos", "AI analyzes style/pacing/tone", "Creates style profile", "Apply to any new script", "Generate in cloned style"], category: "Premium", uses: 3100, author: "System" },
-  { id: "wt7", name: "Multilingual Campaign", description: "1 video → 10 languages with lip-sync", steps: ["Generate base video (English)", "Select target languages", "AI translates script", "Re-render with lip-sync per language", "Export all variations"], category: "Localization", uses: 9200, author: "System" },
-  { id: "wt8", name: "Product Demo + UGC Hybrid", description: "Screen recording + talking head composite", steps: ["Upload screen recording / product footage", "Write reaction/commentary script", "Generate talking head (green screen)", "Composite: picture-in-picture", "Add captions + CTA"], category: "Standard", uses: 7800, author: "System" },
-];
+function platformLabel(raw: string | null | undefined): string {
+  const p = (raw || "").toLowerCase();
+  if (p.includes("tiktok")) return "TikTok";
+  if (p.includes("instagram") || p.includes("reel")) return "Reels";
+  if (p.includes("youtube") || p.includes("short")) return "Shorts";
+  if (p.includes("facebook")) return "Facebook";
+  if (!p) return "TikTok";
+  return p.charAt(0).toUpperCase() + p.slice(1);
+}
 
-// ── Component ─────────────────────────────────────────────────
+function formatLabel(raw: string | null | undefined): string {
+  if (!raw) return "UGC";
+  const s = raw.replace(/[_-]/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function categoryFromTopic(topic: string | null | undefined): string {
+  if (!topic) return "All";
+  const t = topic.toLowerCase();
+  for (const c of CATEGORIES) {
+    if (c !== "All" && t.includes(c.toLowerCase())) return c;
+  }
+  return topic.length > 24 ? `${topic.slice(0, 24)}…` : topic;
+}
+
+function scriptFromAnalysis(item: ScrapedContent): { text: string; label: string } {
+  const analysis = item.analysis || {};
+  const watched =
+    analysis.watched_video === true || analysis.video_analyzed === true;
+  const spoken = String(analysis.spoken_script || "").trim();
+  const onScreen = String(analysis.on_screen_text || "").trim();
+  const beats = Array.isArray(analysis.structure_breakdown)
+    ? (analysis.structure_breakdown as string[]).filter(Boolean)
+    : [];
+  const visual = String(analysis.visual_notes || "").trim();
+
+  if (spoken) {
+    const parts = [spoken];
+    if (onScreen) parts.push(`On-screen: ${onScreen}`);
+    return { text: parts.join("\n\n"), label: watched ? "Spoken script (from video)" : "Script" };
+  }
+  if (beats.length) {
+    const header = watched ? "Structure (from video)" : "Structure";
+    return {
+      text: beats.map((b, i) => `${i + 1}. ${b}`).join("\n"),
+      label: header,
+    };
+  }
+  if (visual && watched) {
+    return { text: visual, label: "Visual breakdown (from video)" };
+  }
+  if (item.transcript?.trim()) {
+    return { text: item.transcript.trim(), label: "Transcript" };
+  }
+  const captionScript = [item.hook, item.caption].filter(Boolean).join("\n\n");
+  return {
+    text: captionScript || item.hook || "No script — re-analyze with video enabled",
+    label: item.status === "analyzed" ? "Caption (not from video)" : "Caption",
+  };
+}
+
+function mapScraped(item: ScrapedContent): SwipeEntry {
+  const hook = item.hook || item.caption?.split("\n")[0] || "Untitled hook";
+  const title =
+    item.caption?.split("\n")[0]?.slice(0, 80) ||
+    hook.slice(0, 80) ||
+    `@${item.author_username || "creator"}`;
+  const { text: script, label: scriptLabel } = scriptFromAnalysis(item);
+  const analysis = item.analysis || {};
+  const watched =
+    analysis.watched_video === true || analysis.video_analyzed === true;
+  const analysisSource =
+    typeof analysis.analysis_source === "string"
+      ? analysis.analysis_source
+      : watched
+        ? "video"
+        : item.status === "analyzed"
+          ? "caption_only"
+          : undefined;
+  const er =
+    item.engagement_rate ??
+    (item.views > 0
+      ? ((item.likes + item.comments + item.shares) / item.views) * 100
+      : 0);
+
+  return {
+    id: `scrape-${item.id}`,
+    title,
+    hook,
+    category: categoryFromTopic(item.topic),
+    format: formatLabel(item.content_type),
+    platform: platformLabel(item.platform),
+    duration_label: "—",
+    views: item.views || 0,
+    likes: item.likes || 0,
+    comments: item.comments || 0,
+    shares: item.shares || 0,
+    engagement_rate: Math.round(er * 10) / 10,
+    thumbnail_color: hashColor(String(item.id)),
+    brand: item.author_username ? `@${item.author_username}` : "Organic",
+    why_it_works:
+      item.why_it_works ||
+      (item.analysis?.why_it_works as string) ||
+      (item.analysis?.summary as string) ||
+      "High engagement organic content — study the hook and pacing.",
+    script_preview: script,
+    script_label: scriptLabel,
+    watched_video: watched,
+    analysis_source: analysisSource,
+    visual_notes: typeof analysis.visual_notes === "string" ? analysis.visual_notes : undefined,
+  };
+}
+
+function mapWinningAd(ad: WinningAd): SwipeEntry {
+  const hook = ad.hook_text || ad.title;
+  const script = ad.script_text || hook;
+  const perf = ad.performance as Record<string, number> | undefined;
+  const views = perf?.views ?? 0;
+  const likes = perf?.likes ?? 0;
+  const comments = perf?.comments ?? 0;
+  const shares = perf?.shares ?? 0;
+  const er =
+    views > 0 ? ((likes + comments + shares) / views) * 100 : ad.winning_score || 0;
+
+  return {
+    id: `win-${ad.id}`,
+    title: ad.title,
+    hook,
+    category: ad.angle || "Winning",
+    format: formatLabel(ad.format),
+    platform: "TikTok",
+    duration_label: "—",
+    views,
+    likes,
+    comments,
+    shares,
+    engagement_rate: Math.round(er * 10) / 10,
+    thumbnail_color: hashColor(`win-${ad.id}`),
+    brand: ad.mark_reason || "Your library",
+    why_it_works:
+      ad.notes ||
+      ad.mark_reason ||
+      `Marked winner (score ${ad.winning_score}) — reuse hook and structure.`,
+    script_preview: script,
+  };
+}
+
+function mapWorkflowTemplate(tpl: ApiWorkflowTemplate): WorkflowTemplate {
+  const steps = tpl.steps.map((s, i) => {
+    if (s.type === "set_field" && s.field) {
+      return `Set ${s.field}${s.value != null ? ` → ${String(s.value)}` : ""}`;
+    }
+    if (s.type === "prepend_concept") return "Prepend to concept";
+    if (s.type === "append_concept") return "Append to concept";
+    if (s.type === "set_title_prefix") return "Set title prefix";
+    return `Step ${i + 1}: ${s.type}`;
+  });
+  if (steps.length === 0) steps.push("Configure in Workflow Builder");
+
+  return {
+    id: tpl.id,
+    name: tpl.name,
+    description: tpl.description,
+    steps,
+    category: tpl.studio || "Standard",
+    uses: 0,
+    author: "System",
+  };
+}
+
+function mapWinningAdTemplate(ad: WinningAd): WorkflowTemplate {
+  const steps: string[] = [];
+  if (ad.hook_text) steps.push(`Hook: ${ad.hook_text.slice(0, 120)}`);
+  if (ad.format) steps.push(`Format: ${ad.format}`);
+  if (ad.angle) steps.push(`Angle: ${ad.angle}`);
+  if (ad.script_text) {
+    const lines = ad.script_text.split("\n").filter(Boolean).slice(0, 5);
+    steps.push(...lines.map((l) => l.slice(0, 100)));
+  }
+  if (steps.length === 0) steps.push("Open in Studio to remix this winner");
+
+  return {
+    id: `win-tpl-${ad.id}`,
+    name: ad.title,
+    description: ad.hook_text || ad.mark_reason || "Winning ad from your library",
+    steps,
+    category: ad.format || "Winning",
+    uses: ad.variant_count ?? 0,
+    author: "Your team",
+  };
+}
+
+function loadSavedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SAVED_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw) as unknown;
+    return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function persistSavedIds(ids: Set<string>) {
+  localStorage.setItem(SAVED_KEY, JSON.stringify([...ids]));
+}
 
 export default function ContentLibrary() {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("swipe");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
   const [format, setFormat] = useState("All");
   const [platform, setPlatform] = useState("All");
   const [durationFilter, setDurationFilter] = useState("All");
-  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const [saved, setSaved] = useState<Set<string>>(() => loadSavedIds());
   const [expandedSwipe, setExpandedSwipe] = useState<string | null>(null);
 
-  const filteredSwipes = MOCK_SWIPES.filter((s) => {
-    if (search && !s.title.toLowerCase().includes(search.toLowerCase()) && !s.hook.toLowerCase().includes(search.toLowerCase())) return false;
-    if (category !== "All" && s.category !== category) return false;
-    if (format !== "All" && s.format !== format) return false;
-    if (platform !== "All" && s.platform !== platform) return false;
-    if (durationFilter !== "All" && s.duration_label !== durationFilter) return false;
-    return true;
-  });
+  const [swipes, setSwipes] = useState<SwipeEntry[]>([]);
+  const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const filteredTemplates = MOCK_TEMPLATES.filter((t) => {
-    if (search && !t.name.toLowerCase().includes(search.toLowerCase())) return false;
-    return true;
-  });
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [scraped, winners, wfTemplates] = await Promise.all([
+        contentScraper.list(),
+        winningAds.list(),
+        workflows.templates(),
+      ]);
+      const merged: SwipeEntry[] = [
+        ...scraped.map(mapScraped),
+        ...winners.map(mapWinningAd),
+      ];
+      setSwipes(merged);
+
+      const wf = wfTemplates.map(mapWorkflowTemplate);
+      const winTpl =
+        wf.length === 0 ? winners.map(mapWinningAdTemplate) : [];
+      setTemplates([...wf, ...winTpl]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load swipe file");
+      setSwipes([]);
+      setTemplates([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const filteredSwipes = useMemo(
+    () =>
+      swipes.filter((s) => {
+        if (
+          search &&
+          !s.title.toLowerCase().includes(search.toLowerCase()) &&
+          !s.hook.toLowerCase().includes(search.toLowerCase())
+        ) {
+          return false;
+        }
+        if (category !== "All" && s.category !== category) return false;
+        if (format !== "All" && s.format !== format) return false;
+        if (platform !== "All" && s.platform !== platform) return false;
+        if (durationFilter !== "All" && s.duration_label !== durationFilter) return false;
+        return true;
+      }),
+    [swipes, search, category, format, platform, durationFilter],
+  );
+
+  const filteredTemplates = useMemo(
+    () =>
+      templates.filter((t) => {
+        if (search && !t.name.toLowerCase().includes(search.toLowerCase())) return false;
+        return true;
+      }),
+    [templates, search],
+  );
+
+  const savedEntries = useMemo(
+    () => swipes.filter((s) => saved.has(s.id)),
+    [swipes, saved],
+  );
 
   function toggleSave(id: string) {
     setSaved((prev) => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      persistSavedIds(next);
       return next;
     });
   }
 
-  function formatNum(n: number): string {
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`;
-    return String(n);
+  function openInStudio(entry: SwipeEntry) {
+    navigate("/studio", { state: { concept: entry.hook } });
+    toast({ title: "Opened in Studio", description: entry.hook.slice(0, 80) });
   }
 
+  const tabCounts = {
+    swipe: swipes.length,
+    templates: templates.length,
+    saved: saved.size,
+  };
+
   return (
-    <div className="flex flex-col h-full">
-      {/* ── Header tabs ─────────────────────────── */}
-      <div className="shrink-0 flex items-center gap-1 px-4 py-2 border-b border-white/[0.06] bg-zinc-950/60">
-        {([
-          { v: "swipe" as Tab, icon: Flame, label: "Swipe File", count: MOCK_SWIPES.length },
-          { v: "templates" as Tab, icon: Layout, label: "Workflow Templates", count: MOCK_TEMPLATES.length },
-          { v: "saved" as Tab, icon: BookmarkCheck, label: "Saved", count: saved.size },
-        ]).map(({ v, icon: Ic, label, count }) => (
-          <button
-            key={v}
-            onClick={() => setTab(v)}
-            className={cn(
-              "flex items-center gap-2 px-4 py-2 rounded-lg text-[12px] font-medium transition",
-              tab === v
-                ? "bg-white/[0.06] text-zinc-100 shadow-sm"
-                : "text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.03]",
-            )}
-          >
-            <Ic className="h-3.5 w-3.5" />
-            {label}
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-500">{count}</span>
-          </button>
-        ))}
+    <div className="flex flex-col h-full bg-[#fafaf9] text-zinc-900">
+      <div className="shrink-0 border-b border-zinc-200 bg-white px-4 sm:px-6">
+        <div className="flex items-center gap-3 py-4 border-b border-zinc-100">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-700">
+            <Flame className="h-4 w-4" />
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight text-zinc-900">
+              Swipe File
+            </h1>
+            <p className="text-[13px] text-zinc-600 mt-0.5">
+              Winning hooks, formats, and scripts to recreate in Studio
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 py-2">
+          {(
+            [
+              { v: "swipe" as Tab, icon: Flame, label: "Swipe File" },
+              { v: "templates" as Tab, icon: Layout, label: "Workflow Templates" },
+              { v: "saved" as Tab, icon: BookmarkCheck, label: "Saved" },
+            ] as const
+          ).map(({ v, icon: Ic, label }) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setTab(v)}
+              className={cn(
+                "flex items-center gap-2 px-3 py-2 rounded-lg text-[12px] font-medium transition",
+                tab === v
+                  ? "bg-zinc-100 text-zinc-900 ring-1 ring-zinc-200"
+                  : "text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50",
+              )}
+            >
+              <Ic className="h-3.5 w-3.5" />
+              {label}
+              <span className="text-[10px] tabular-nums px-1.5 py-0.5 rounded-full bg-zinc-100 text-zinc-500">
+                {tabCounts[v]}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* ── Search + filters ────────────────────── */}
-      <div className="shrink-0 px-4 py-3 border-b border-white/[0.06] space-y-2">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-600" />
+      <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-zinc-200 bg-white space-y-3">
+        <div className="relative max-w-xl">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={tab === "swipe" ? "Search winning ads..." : "Search templates..."}
-            className="w-full bg-zinc-900/60 pl-9 pr-3 py-2 rounded-lg text-[12px] text-zinc-200 ring-1 ring-white/[0.08] focus:outline-none focus:ring-violet-500/40 placeholder-zinc-600"
+            placeholder={
+              tab === "swipe" ? "Search hooks, titles, or categories…" : "Search templates…"
+            }
+            className="field-input pl-9 w-full"
           />
         </div>
 
         {tab === "swipe" && (
           <div className="flex flex-wrap gap-2">
-            <FilterPills label="Category" options={CATEGORIES} value={category} onChange={setCategory} />
-            <FilterPills label="Format" options={FORMATS} value={format} onChange={setFormat} />
-            <FilterPills label="Platform" options={PLATFORMS} value={platform} onChange={setPlatform} />
-            <FilterPills label="Duration" options={DURATIONS} value={durationFilter} onChange={setDurationFilter} />
+            <FilterSelect label="Category" options={CATEGORIES} value={category} onChange={setCategory} />
+            <FilterSelect label="Format" options={FORMATS} value={format} onChange={setFormat} />
+            <FilterSelect label="Platform" options={PLATFORMS} value={platform} onChange={setPlatform} />
+            <FilterSelect label="Duration" options={DURATIONS} value={durationFilter} onChange={setDurationFilter} />
           </div>
         )}
       </div>
 
-      {/* ── Content ─────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto">
-        {tab === "swipe" && (
-          <div className="p-4 space-y-2">
-            {filteredSwipes.length === 0 ? (
-              <EmptyState icon={BookOpen} text="No ads match these filters" />
-            ) : (
-              filteredSwipes.map((entry) => (
-                <SwipeCard
-                  key={entry.id}
-                  entry={entry}
-                  isSaved={saved.has(entry.id)}
-                  expanded={expandedSwipe === entry.id}
-                  onToggleSave={() => toggleSave(entry.id)}
-                  onToggleExpand={() => setExpandedSwipe(expandedSwipe === entry.id ? null : entry.id)}
-                  onRecreate={() => toast({ title: "Opening in Studio...", description: `Hook: "${entry.hook}"`, tone: "violet" })}
-                  formatNum={formatNum}
-                />
-              ))
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-20 gap-3 text-zinc-500">
+            <Loader2 className="h-8 w-8 animate-spin text-zinc-400" />
+            <p className="text-[13px]">Loading swipe file…</p>
+          </div>
+        ) : error ? (
+          <div className="max-w-[1200px] mx-auto">
+            <EmptyState
+              icon={<AlertCircle className="h-6 w-6" />}
+              title="Could not load content"
+              description={error}
+              action={
+                <Button variant="secondary" size="sm" onClick={() => loadData()}>
+                  Retry
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <>
+            {tab === "swipe" && (
+              <div className="max-w-[1200px] mx-auto space-y-3">
+                {swipes.length === 0 ? (
+                  <EmptyState
+                    icon={<BookOpen className="h-6 w-6" />}
+                    title="No swipe content yet"
+                    description="Add viral posts in Content Scraper or mark winning ads — they will appear here."
+                  />
+                ) : filteredSwipes.length === 0 ? (
+                  <EmptyState
+                    icon={<BookOpen className="h-6 w-6" />}
+                    title="No ads match these filters"
+                    description="Try clearing filters or search with a broader hook phrase."
+                  />
+                ) : (
+                  filteredSwipes.map((entry) => (
+                    <SwipeCard
+                      key={entry.id}
+                      entry={entry}
+                      isSaved={saved.has(entry.id)}
+                      expanded={expandedSwipe === entry.id}
+                      onToggleSave={() => toggleSave(entry.id)}
+                      onToggleExpand={() =>
+                        setExpandedSwipe(expandedSwipe === entry.id ? null : entry.id)
+                      }
+                      onRecreate={() => openInStudio(entry)}
+                    />
+                  ))
+                )}
+              </div>
             )}
-          </div>
-        )}
 
-        {tab === "templates" && (
-          <div className="p-4 grid grid-cols-2 xl:grid-cols-3 gap-3">
-            {filteredTemplates.map((tpl) => (
-              <TemplateCard
-                key={tpl.id}
-                template={tpl}
-                onUse={() => toast({ title: `Template "${tpl.name}" loaded`, tone: "emerald" })}
-              />
-            ))}
-          </div>
-        )}
-
-        {tab === "saved" && (
-          <div className="p-4 space-y-2">
-            {saved.size === 0 ? (
-              <EmptyState icon={Bookmark} text="Save ads from the Swipe File to build your collection" />
-            ) : (
-              MOCK_SWIPES.filter((s) => saved.has(s.id)).map((entry) => (
-                <SwipeCard
-                  key={entry.id}
-                  entry={entry}
-                  isSaved
-                  expanded={expandedSwipe === entry.id}
-                  onToggleSave={() => toggleSave(entry.id)}
-                  onToggleExpand={() => setExpandedSwipe(expandedSwipe === entry.id ? null : entry.id)}
-                  onRecreate={() => toast({ title: "Opening in Studio...", tone: "violet" })}
-                  formatNum={formatNum}
-                />
-              ))
+            {tab === "templates" && (
+              <div className="max-w-[1200px] mx-auto grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {templates.length === 0 ? (
+                  <div className="col-span-full">
+                    <EmptyState
+                      icon={<Layout className="h-6 w-6" />}
+                      title="No workflow templates"
+                      description="System templates load from the API. Mark winning ads to use them as remix starters."
+                    />
+                  </div>
+                ) : filteredTemplates.length === 0 ? (
+                  <div className="col-span-full">
+                    <EmptyState
+                      icon={<Layout className="h-6 w-6" />}
+                      title="No templates match search"
+                      description="Try a different search term."
+                    />
+                  </div>
+                ) : (
+                  filteredTemplates.map((tpl) => (
+                    <TemplateCard
+                      key={tpl.id}
+                      template={tpl}
+                      onUse={() => {
+                        const hook = tpl.steps[0]?.replace(/^Hook:\s*/i, "") || tpl.description;
+                        navigate("/studio", { state: { concept: hook } });
+                        toast({ title: `Template "${tpl.name}" loaded`, tone: "emerald" });
+                      }}
+                    />
+                  ))
+                )}
+              </div>
             )}
-          </div>
+
+            {tab === "saved" && (
+              <div className="max-w-[1200px] mx-auto space-y-3">
+                {saved.size === 0 ? (
+                  <EmptyState
+                    icon={<Bookmark className="h-6 w-6" />}
+                    title="Nothing saved yet"
+                    description="Bookmark ads from the Swipe File to build your personal reference library."
+                  />
+                ) : savedEntries.length === 0 ? (
+                  <EmptyState
+                    icon={<Bookmark className="h-6 w-6" />}
+                    title="Saved items unavailable"
+                    description="Your bookmarks may reference content that was removed. Clear saved and bookmark again."
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setSaved(new Set());
+                          persistSavedIds(new Set());
+                        }}
+                      >
+                        Clear saved
+                      </Button>
+                    }
+                  />
+                ) : (
+                  savedEntries.map((entry) => (
+                    <SwipeCard
+                      key={entry.id}
+                      entry={entry}
+                      isSaved
+                      expanded={expandedSwipe === entry.id}
+                      onToggleSave={() => toggleSave(entry.id)}
+                      onToggleExpand={() =>
+                        setExpandedSwipe(expandedSwipe === entry.id ? null : entry.id)
+                      }
+                      onRecreate={() => openInStudio(entry)}
+                    />
+                  ))
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
   );
 }
 
-// ── Sub-components ────────────────────────────────────────────
-
-function FilterPills({
-  label, options, value, onChange,
+function FilterSelect({
+  label,
+  options,
+  value,
+  onChange,
 }: {
   label: string;
   options: readonly string[];
@@ -280,17 +646,25 @@ function FilterPills({
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="bg-zinc-900/60 text-[10px] text-zinc-400 px-2 py-1 rounded-md ring-1 ring-white/[0.06] focus:outline-none focus:ring-violet-500/30"
+      className="field-input w-auto min-w-[140px] text-[12px] py-1.5"
+      aria-label={label}
     >
       {options.map((o) => (
-        <option key={o} value={o}>{label}: {o}</option>
+        <option key={o} value={o}>
+          {label}: {o}
+        </option>
       ))}
     </select>
   );
 }
 
 function SwipeCard({
-  entry, isSaved, expanded, onToggleSave, onToggleExpand, onRecreate, formatNum,
+  entry,
+  isSaved,
+  expanded,
+  onToggleSave,
+  onToggleExpand,
+  onRecreate,
 }: {
   entry: SwipeEntry;
   isSaved: boolean;
@@ -298,133 +672,187 @@ function SwipeCard({
   onToggleSave: () => void;
   onToggleExpand: () => void;
   onRecreate: () => void;
-  formatNum: (n: number) => string;
 }) {
   return (
-    <div className="rounded-xl bg-zinc-900/60 ring-1 ring-white/[0.06] overflow-hidden hover:ring-white/[0.12] transition">
-      <button onClick={onToggleExpand} className="w-full flex items-center gap-3 px-4 py-3 text-left">
-        {/* Thumbnail */}
+    <Card className="overflow-hidden p-0" hover>
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        className="w-full flex items-start gap-4 px-4 py-4 text-left"
+      >
         <div
-          className="w-12 h-12 rounded-lg shrink-0 flex items-center justify-center"
-          style={{ background: entry.thumbnail_color }}
+          className="w-14 h-14 rounded-lg shrink-0 flex items-center justify-center ring-1 ring-zinc-200"
+          style={{ backgroundColor: entry.thumbnail_color }}
         >
-          <Play className="h-4 w-4 text-white/80" />
+          <Play className="h-5 w-5 text-zinc-700/70" />
         </div>
 
-        {/* Info */}
-        <div className="flex-1 min-w-0">
-          <div className="text-[12px] font-semibold text-zinc-200 truncate">{entry.title}</div>
-          <div className="text-[10px] text-violet-400 font-medium truncate mt-0.5">"{entry.hook}"</div>
-          <div className="flex items-center gap-2 mt-1">
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.04] ring-1 ring-white/[0.06] text-zinc-500">{entry.format}</span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.04] ring-1 ring-white/[0.06] text-zinc-500">{entry.category}</span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.04] ring-1 ring-white/[0.06] text-zinc-500">{entry.platform}</span>
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/[0.04] ring-1 ring-white/[0.06] text-zinc-500">{entry.duration_label}</span>
+        <div className="flex-1 min-w-0 space-y-2">
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-900 leading-snug">
+              {entry.title}
+            </h3>
+            <p className="text-[13px] text-zinc-600 mt-1 line-clamp-2">
+              &ldquo;{entry.hook}&rdquo;
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Badge tone="default">{entry.format}</Badge>
+            <Badge tone="default">{entry.category}</Badge>
+            <Badge tone="blue">{entry.platform}</Badge>
+            {entry.watched_video ? (
+              <Badge tone="emerald">Watched video</Badge>
+            ) : entry.analysis_source === "caption_only" ? (
+              <Badge tone="amber">Caption-only</Badge>
+            ) : null}
+            {entry.duration_label !== "—" ? (
+              <Badge tone="default">{entry.duration_label}</Badge>
+            ) : null}
           </div>
         </div>
 
-        {/* Stats */}
-        <div className="flex items-center gap-3 shrink-0 text-[10px] text-zinc-500">
-          <span className="flex items-center gap-1"><Eye className="h-3 w-3" /> {formatNum(entry.views)}</span>
-          <span className="flex items-center gap-1"><Heart className="h-3 w-3" /> {formatNum(entry.likes)}</span>
-          <span className="flex items-center gap-1 text-emerald-500 font-medium">{entry.engagement_rate}% ER</span>
-          <ChevronRight className={cn("h-4 w-4 text-zinc-600 transition-transform", expanded && "rotate-90")} />
+        <div className="hidden sm:flex flex-col items-end gap-1 shrink-0 text-[11px] text-zinc-500">
+          <span className="flex items-center gap-1">
+            <Eye className="h-3 w-3" /> {formatNum(entry.views)}
+          </span>
+          <span className="flex items-center gap-1">
+            <Heart className="h-3 w-3" /> {formatNum(entry.likes)}
+          </span>
+          <span className="font-medium text-emerald-700">
+            {entry.engagement_rate}% ER
+          </span>
+          <ChevronRight
+            className={cn(
+              "h-4 w-4 text-zinc-400 mt-1 transition-transform",
+              expanded && "rotate-90",
+            )}
+          />
         </div>
       </button>
 
       {expanded && (
-        <div className="px-4 pb-4 pt-1 border-t border-white/[0.04] space-y-3">
-          <div className="grid grid-cols-2 gap-4">
+        <div className="px-4 pb-4 pt-0 border-t border-zinc-100 space-y-4">
+          <div className="grid sm:grid-cols-2 gap-4 pt-4">
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">Why It Works</div>
-              <div className="text-[11px] text-zinc-300 leading-relaxed">{entry.why_it_works}</div>
+              <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
+                Why it works
+              </p>
+              <p className="text-sm text-zinc-700 leading-relaxed">{entry.why_it_works}</p>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">Stats</div>
-              <div className="grid grid-cols-2 gap-1 text-[10px]">
-                <span className="text-zinc-500">Views:</span><span className="text-zinc-300">{formatNum(entry.views)}</span>
-                <span className="text-zinc-500">Likes:</span><span className="text-zinc-300">{formatNum(entry.likes)}</span>
-                <span className="text-zinc-500">Comments:</span><span className="text-zinc-300">{formatNum(entry.comments)}</span>
-                <span className="text-zinc-500">Shares:</span><span className="text-zinc-300">{formatNum(entry.shares)}</span>
-                <span className="text-zinc-500">Brand:</span><span className="text-zinc-300">{entry.brand}</span>
-              </div>
+              <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-2">
+                Performance
+              </p>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
+                <dt className="text-zinc-500">Views</dt>
+                <dd className="text-zinc-900 font-medium">{formatNum(entry.views)}</dd>
+                <dt className="text-zinc-500">Likes</dt>
+                <dd className="text-zinc-900 font-medium">{formatNum(entry.likes)}</dd>
+                <dt className="text-zinc-500">Comments</dt>
+                <dd className="text-zinc-900 font-medium">{formatNum(entry.comments)}</dd>
+                <dt className="text-zinc-500">Shares</dt>
+                <dd className="text-zinc-900 font-medium">{formatNum(entry.shares)}</dd>
+                <dt className="text-zinc-500">Brand</dt>
+                <dd className="text-zinc-900 font-medium truncate">{entry.brand}</dd>
+              </dl>
             </div>
           </div>
 
+          {entry.visual_notes ? (
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
+                Visual notes
+              </p>
+              <p className="text-[12px] text-zinc-700 leading-relaxed">{entry.visual_notes}</p>
+            </div>
+          ) : null}
+
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">Script</div>
-            <pre className="text-[10px] text-zinc-400 whitespace-pre-wrap leading-relaxed bg-zinc-800/40 rounded-lg p-3 ring-1 ring-white/[0.04]">
+            <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-2">
+              {entry.script_label || "Script"}
+            </p>
+            <pre className="text-[12px] text-zinc-700 whitespace-pre-wrap leading-relaxed bg-zinc-50 rounded-lg p-3 ring-1 ring-zinc-200 font-sans">
               {entry.script_preview}
             </pre>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" onClick={onRecreate}>
-              <Play className="h-3 w-3 mr-1" /> Recreate in Studio
+              <Play className="h-3 w-3 mr-1" />
+              Recreate in Studio
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => {
-              navigator.clipboard.writeText(entry.script_preview);
-              toast({ title: "Script copied!" });
-            }}>
-              <Copy className="h-3 w-3 mr-1" /> Copy Script
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                navigator.clipboard.writeText(entry.script_preview);
+                toast({ title: "Script copied" });
+              }}
+            >
+              <Copy className="h-3 w-3 mr-1" />
+              Copy script
             </Button>
             <button
+              type="button"
               onClick={onToggleSave}
               className={cn(
-                "p-1.5 rounded-lg ring-1 transition",
-                isSaved ? "bg-violet-500/15 ring-violet-500/30 text-violet-400" : "ring-white/[0.06] text-zinc-500 hover:text-zinc-300",
+                "p-2 rounded-lg ring-1 transition",
+                isSaved
+                  ? "bg-zinc-100 ring-zinc-300 text-zinc-900"
+                  : "ring-zinc-200 text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900",
               )}
+              aria-label={isSaved ? "Remove from saved" : "Save ad"}
             >
-              {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+              {isSaved ? (
+                <BookmarkCheck className="h-4 w-4" />
+              ) : (
+                <Bookmark className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
-function TemplateCard({ template, onUse }: { template: WorkflowTemplate; onUse: () => void }) {
+function TemplateCard({
+  template,
+  onUse,
+}: {
+  template: WorkflowTemplate;
+  onUse: () => void;
+}) {
   return (
-    <div className="rounded-xl bg-zinc-900/60 ring-1 ring-white/[0.06] p-4 space-y-3 hover:ring-violet-500/20 transition">
+    <Card className="p-4 space-y-3 flex flex-col h-full">
       <div>
         <div className="flex items-center gap-2 mb-1">
-          <Layout className="h-3.5 w-3.5 text-violet-400" />
-          <span className="text-[12px] font-semibold text-zinc-200">{template.name}</span>
+          <Layout className="h-4 w-4 text-zinc-600" />
+          <h3 className="text-sm font-semibold text-zinc-900">{template.name}</h3>
         </div>
-        <p className="text-[10px] text-zinc-500 leading-relaxed">{template.description}</p>
+        <p className="text-[13px] text-zinc-600 leading-relaxed">{template.description}</p>
       </div>
 
-      <div className="space-y-1">
+      <ol className="space-y-2 flex-1">
         {template.steps.map((step, i) => (
-          <div key={i} className="flex items-center gap-2 text-[10px] text-zinc-400">
-            <div className="w-4 h-4 rounded-full bg-zinc-800 ring-1 ring-white/[0.08] flex items-center justify-center text-[8px] font-bold text-zinc-500 shrink-0">
+          <li key={i} className="flex items-start gap-2 text-[12px] text-zinc-600">
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-[10px] font-semibold text-zinc-700 ring-1 ring-zinc-200">
               {i + 1}
-            </div>
-            {step}
-          </div>
+            </span>
+            <span className="pt-0.5">{step}</span>
+          </li>
         ))}
-      </div>
+      </ol>
 
-      <div className="flex items-center justify-between pt-2 border-t border-white/[0.04]">
-        <div className="flex items-center gap-2 text-[9px] text-zinc-600">
-          <span>{template.uses.toLocaleString()} uses</span>
-          <span>·</span>
-          <span className="px-1.5 py-0.5 rounded bg-white/[0.04] ring-1 ring-white/[0.06]">{template.category}</span>
-        </div>
-        <Button variant="primary" size="sm" onClick={onUse} className="h-6 px-2 text-[10px]">
-          Use Template
+      <div className="flex items-center justify-between pt-3 border-t border-zinc-100">
+        <span className="text-[11px] text-zinc-500">
+          {template.uses > 0 ? `${template.uses.toLocaleString()} variants · ` : ""}
+          {template.category}
+        </span>
+        <Button variant="primary" size="sm" onClick={onUse}>
+          Use template
         </Button>
       </div>
-    </div>
-  );
-}
-
-function EmptyState({ icon: Ic, text }: { icon: typeof BookOpen; text: string }) {
-  return (
-    <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
-      <Ic className="h-8 w-8 text-zinc-700" />
-      <p className="text-[13px] text-zinc-500">{text}</p>
-    </div>
+    </Card>
   );
 }

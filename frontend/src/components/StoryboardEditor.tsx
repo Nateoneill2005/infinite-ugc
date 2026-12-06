@@ -117,14 +117,14 @@ export function StoryboardEditor({
                 setTitleDraft(title);
                 setEditingTitle(false);
               }}
-              className="p-1 text-zinc-500 hover:text-zinc-300"
+              className="p-1 text-zinc-500 hover:text-zinc-700"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         ) : (
           <div className="flex items-center gap-2 group flex-1 min-w-0">
-            <h2 className="text-lg font-semibold text-zinc-100 truncate">
+            <h2 className="text-lg font-semibold text-zinc-900 truncate">
               {title}
             </h2>
             {!readOnly && (
@@ -133,7 +133,7 @@ export function StoryboardEditor({
                   setTitleDraft(title);
                   setEditingTitle(true);
                 }}
-                className="opacity-0 group-hover:opacity-100 p-1 text-zinc-500 hover:text-zinc-200 transition"
+                className="opacity-0 group-hover:opacity-100 p-1 text-zinc-500 hover:text-zinc-800 transition"
               >
                 <Pencil className="h-3 w-3" />
               </button>
@@ -160,24 +160,24 @@ export function StoryboardEditor({
             <Card
               key={idx}
               className={`overflow-hidden transition-all ${
-                isExpanded ? "ring-1 ring-violet-500/30" : ""
+                isExpanded ? "ring-1 ring-zinc-300" : ""
               }`}
             >
               {/* Header */}
               <button
                 onClick={() => setExpandedIdx(isExpanded ? null : idx)}
-                className="w-full flex items-center gap-3 px-4 py-3 hover:bg-white/[0.02] transition text-left"
+                className="w-full flex items-center gap-3 px-4 py-3 hover:bg-zinc-50 transition text-left"
               >
                 <div className="flex items-center gap-1 text-zinc-600">
                   {!readOnly && (
                     <GripVertical className="h-3.5 w-3.5 cursor-grab" />
                   )}
-                  <span className="w-6 h-6 rounded-md bg-violet-500/10 text-violet-400 text-[11px] font-bold flex items-center justify-center">
+                  <span className="w-6 h-6 rounded-md bg-zinc-100 text-[#1e40af] text-[11px] font-bold flex items-center justify-center">
                     {idx + 1}
                   </span>
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[12px] text-zinc-300 truncate">
+                  <div className="text-[12px] text-zinc-700 truncate">
                     {scene.image_prompt || "(empty scene)"}
                   </div>
                 </div>
@@ -207,7 +207,7 @@ export function StoryboardEditor({
                       }
                       readOnly={readOnly}
                       rows={3}
-                      className="w-full bg-white/[0.03] ring-1 ring-white/[0.06] rounded-md px-3 py-2 text-[12px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:ring-violet-500/30 resize-none"
+                      className="w-full bg-zinc-50 ring-1 ring-zinc-200 rounded-md px-3 py-2 text-[12px] text-zinc-800 placeholder-zinc-600 focus:outline-none focus:ring-zinc-900/10 resize-none"
                       placeholder="Describe what the scene looks like..."
                     />
                   </div>
@@ -225,7 +225,7 @@ export function StoryboardEditor({
                       }
                       readOnly={readOnly}
                       rows={4}
-                      className="w-full bg-white/[0.03] ring-1 ring-white/[0.06] rounded-md px-3 py-2 text-[12px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:ring-violet-500/30 resize-none"
+                      className="w-full bg-zinc-50 ring-1 ring-zinc-200 rounded-md px-3 py-2 text-[12px] text-zinc-800 placeholder-zinc-600 focus:outline-none focus:ring-zinc-900/10 resize-none"
                       placeholder="Camera movement, character dialogue, actions..."
                     />
                   </div>
@@ -236,7 +236,7 @@ export function StoryboardEditor({
                       <label className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
                         Duration
                       </label>
-                      <div className="flex items-center ring-1 ring-white/[0.06] rounded-md overflow-hidden">
+                      <div className="flex items-center ring-1 ring-zinc-200 rounded-md overflow-hidden">
                         {[3, 5, 8, 10].map((d) => (
                           <button
                             key={d}
@@ -244,8 +244,8 @@ export function StoryboardEditor({
                             disabled={readOnly}
                             className={`px-2.5 py-1 text-[11px] font-medium transition ${
                               scene.duration === d
-                                ? "bg-violet-500/20 text-violet-300"
-                                : "text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.03]"
+                                ? "bg-zinc-100 text-zinc-700"
+                                : "text-zinc-500 hover:text-zinc-700 hover:bg-zinc-50"
                             }`}
                           >
                             {d}s
@@ -259,7 +259,7 @@ export function StoryboardEditor({
                         <button
                           onClick={() => moveScene(idx, -1)}
                           disabled={idx === 0}
-                          className="p-1.5 rounded text-zinc-500 hover:text-zinc-200 disabled:opacity-30 transition"
+                          className="p-1.5 rounded text-zinc-500 hover:text-zinc-800 disabled:opacity-30 transition"
                           title="Move up"
                         >
                           <ChevronUp className="h-3.5 w-3.5" />
@@ -267,7 +267,7 @@ export function StoryboardEditor({
                         <button
                           onClick={() => moveScene(idx, 1)}
                           disabled={idx === scenes.length - 1}
-                          className="p-1.5 rounded text-zinc-500 hover:text-zinc-200 disabled:opacity-30 transition"
+                          className="p-1.5 rounded text-zinc-500 hover:text-zinc-800 disabled:opacity-30 transition"
                           title="Move down"
                         >
                           <ChevronDown className="h-3.5 w-3.5" />
@@ -293,7 +293,7 @@ export function StoryboardEditor({
       {!readOnly && scenes.length < 8 && (
         <button
           onClick={addScene}
-          className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-white/[0.1] text-[12px] text-zinc-400 hover:border-violet-500/40 hover:text-violet-300 hover:bg-violet-500/[0.03] transition"
+          className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-zinc-300 text-[12px] text-zinc-400 hover:border-violet-500/40 hover:text-zinc-700 hover:bg-zinc-50 transition"
         >
           <Plus className="h-3.5 w-3.5" />
           Add scene

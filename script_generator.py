@@ -8,6 +8,8 @@ Returns a complete episode config dict ready for build_episode_flashloop().
 """
 from __future__ import annotations
 
+import keys as _byok
+
 import json
 import os
 import re
@@ -21,19 +23,85 @@ try:
 except Exception:
     pass
 
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
-OPENAI_BASE = "https://api.openai.com/v1"
+OPENAI_BASE = os.environ.get("OPENAI_BASE") or "https://api.openai.com/v1"
+ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5-20250929")
+OPENAI_CHAT_MODEL = os.environ.get("OPENAI_CHAT_MODEL", "gpt-4o-mini")
 
 
-def _llm(prompt: str, *, model: str = "gpt-4o-mini",
-         temperature: float = 0.8, max_tokens: int = 1200,
-         system: str | None = None) -> str:
-    """Single-prompt LLM call. Returns plain text. Used by hook variants + virality scorer.
+def llm_available() -> bool:
+    return bool(_byok.get("ANTHROPIC_API_KEY") or _byok.get("OPENAI_API_KEY"))
 
-    Falls back to a deterministic stub if OPENAI_API_KEY is missing.
-    """
-    if not OPENAI_API_KEY:
-        return '["(stub) hook 1", "(stub) hook 2", "(stub) hook 3"]'
+
+def llm_provider() -> str | None:
+    if _byok.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    if _byok.get("OPENAI_API_KEY"):
+        return "openai"
+    return None
+
+
+def _strip_json_fences(text: str) -> str:
+    content = (text or "").strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*", "", content)
+        content = re.sub(r"\s*```$", "", content)
+    return content.strip()
+
+
+def _split_chat_messages(
+    messages: list[dict[str, str]],
+) -> tuple[str, list[dict[str, str]]]:
+    """Extract system prompt(s) and remaining chat turns."""
+    system_parts: list[str] = []
+    turns: list[dict[str, str]] = []
+    for m in messages:
+        role = (m.get("role") or "user").lower()
+        content = m.get("content") or ""
+        if role == "system":
+            if content.strip():
+                system_parts.append(content.strip())
+            continue
+        if role in ("user", "assistant"):
+            turns.append({"role": role, "content": content})
+        else:
+            turns.append({"role": "user", "content": content})
+    system = "\n\n".join(system_parts) if system_parts else "You are a helpful assistant."
+    return system, turns
+
+
+def _llm_anthropic(
+    prompt: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    system: str | None,
+    messages: list[dict[str, str]] | None = None,
+    timeout: int = 90,
+) -> str:
+    r = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "x-api-key": _byok.get("ANTHROPIC_API_KEY") or "",
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": ANTHROPIC_MODEL,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "system": system or "You are a helpful assistant.",
+            "messages": messages if messages else [{"role": "user", "content": prompt}],
+        },
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    data = r.json()
+    parts = data.get("content") or []
+    return "".join(p.get("text", "") for p in parts if p.get("type") == "text")
+
+
+def _llm_openai(prompt: str, *, model: str, temperature: float, max_tokens: int,
+                system: str | None) -> str:
     msgs: list[dict[str, str]] = []
     if system:
         msgs.append({"role": "system", "content": system})
@@ -41,7 +109,7 @@ def _llm(prompt: str, *, model: str = "gpt-4o-mini",
     r = requests.post(
         f"{OPENAI_BASE}/chat/completions",
         headers={
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
+            "Authorization": f"Bearer {_byok.get("OPENAI_API_KEY")}",
             "Content-Type": "application/json",
         },
         json={
@@ -54,6 +122,83 @@ def _llm(prompt: str, *, model: str = "gpt-4o-mini",
     )
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"]
+
+
+def call_llm(
+    messages: list[dict[str, str]],
+    *,
+    json_mode: bool = False,
+    temperature: float = 0.7,
+    max_tokens: int = 4000,
+    model: str | None = None,
+    timeout: int | None = None,
+) -> str:
+    """Chat-style LLM call. Prefers Anthropic when ANTHROPIC_API_KEY is set."""
+    if not llm_available():
+        raise RuntimeError(
+            "No LLM API key configured (set ANTHROPIC_API_KEY or OPENAI_API_KEY)"
+        )
+
+    system, turns = _split_chat_messages(messages)
+    if json_mode:
+        system = (
+            f"{system}\n\nRespond with valid JSON only. No markdown fences or commentary."
+        )
+
+    if _byok.get("ANTHROPIC_API_KEY"):
+        if not turns:
+            turns = [{"role": "user", "content": "Respond to the system instructions."}]
+        return _strip_json_fences(
+            _llm_anthropic(
+                "",
+                temperature=temperature,
+                max_tokens=max_tokens,
+                system=system,
+                messages=turns,
+                timeout=timeout if timeout is not None else 90,
+            )
+        )
+
+    openai_model = model or OPENAI_CHAT_MODEL
+    payload: dict[str, Any] = {
+        "model": openai_model,
+        "messages": [{"role": "system", "content": system}, *turns],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    r = requests.post(
+        f"{OPENAI_BASE}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {_byok.get("OPENAI_API_KEY")}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=timeout if timeout is not None else 120,
+    )
+    r.raise_for_status()
+    return _strip_json_fences(r.json()["choices"][0]["message"]["content"])
+
+
+def _llm(prompt: str, *, model: str = "gpt-4o-mini",
+         temperature: float = 0.8, max_tokens: int = 1200,
+         system: str | None = None) -> str:
+    """Single-prompt LLM call. Prefers Anthropic when ANTHROPIC_API_KEY is set."""
+    msgs: list[dict[str, str]] = []
+    if system:
+        msgs.append({"role": "system", "content": system})
+    msgs.append({"role": "user", "content": prompt})
+    try:
+        return call_llm(
+            msgs,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            model=model,
+        )
+    except RuntimeError:
+        return '["(stub) hook 1", "(stub) hook 2", "(stub) hook 3"]'
 
 
 # Character DB lookup (lazy loaded)
@@ -169,21 +314,23 @@ def generate_script(
     concept: str,
     characters: list[str] | None = None,
     model: str = "gpt-4o",
+    humanize: bool | None = None,
 ) -> dict[str, Any]:
     """Generate a full Flashloop episode config from a 1-line concept.
 
     Args:
         concept: 1-line story concept (e.g. "Shrek catches Fiona texting Donkey")
         characters: Optional list of character names to use
-        model: OpenAI model to use
+        model: OpenAI model when Anthropic is not configured
+        humanize: When True, post-process spoken dialogue in motion prompts.
+            Defaults to HUMANIZE_SCRIPTS env (off).
 
     Returns:
         Complete episode config dict for build_episode_flashloop()
     """
-    if not OPENAI_API_KEY:
+    if not llm_available():
         return _template_fallback(concept, characters)
 
-    # Build context about available characters with appearance descriptions
     char_context = ""
     if characters:
         char_context = "\n\nCHARACTERS TO USE (use these exact appearance descriptions in prompts):\n"
@@ -194,34 +341,24 @@ def generate_script(
                 char_context += f"- {ch['name']}: {desc}\n" if desc else f"- {ch['name']}\n"
 
     user_msg = f"CONCEPT: {concept}{char_context}\n\nGenerate the full episode JSON."
-
-    r = requests.post(
-        f"{OPENAI_BASE}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
-            "temperature": 0.9,
-            "max_tokens": 3000,
-        },
-        timeout=60,
+    content = call_llm(
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_msg},
+        ],
+        json_mode=True,
+        temperature=0.9,
+        max_tokens=3000,
+        model=model,
     )
-    r.raise_for_status()
-    content = r.json()["choices"][0]["message"]["content"]
-
-    # Parse JSON from response (strip markdown fences if present)
-    content = content.strip()
-    if content.startswith("```"):
-        content = re.sub(r"^```(?:json)?\s*", "", content)
-        content = re.sub(r"\s*```$", "", content)
-
     script = json.loads(content)
+    try:
+        from script_humanizer import humanize_enabled, humanize_episode_script
+
+        if humanize_enabled(humanize):
+            script = humanize_episode_script(script)
+    except Exception:
+        pass
     return _script_to_config(script, concept)
 
 
@@ -263,7 +400,7 @@ def _script_to_config(script: dict, concept: str) -> dict:
         "video_mode": "hybrid",
         "tts_voiceover": False,
         "music_track": "trap_808",
-        "music_volume": 0.18,
+        "music_volume": 0.20,
         "scenes": scenes,
     }
 
@@ -277,21 +414,20 @@ def _find_character_by_id(cid: int) -> dict | None:
     return None
 
 
-def generate_and_save(concept: str, characters: list[str] | None = None) -> int:
+def generate_and_save(
+    concept: str,
+    characters: list[str] | None = None,
+    music_selection: dict | None = None,
+    humanize: bool | None = None,
+) -> int:
     """Generate script and save to DB as draft episode. Returns episode ID."""
-    import sqlite3
+    import database as db
 
-    config = generate_script(concept, characters)
-    db_path = os.path.join(os.path.dirname(__file__), "data", "studio.db")
-    c = sqlite3.connect(db_path)
-    c.execute(
-        "INSERT INTO episodes (title, config_json, status) VALUES (?, ?, 'draft')",
-        (config["title"], json.dumps(config)),
-    )
-    c.commit()
-    eid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
-    c.close()
-    return eid
+    config = generate_script(concept, characters, humanize=humanize)
+    if isinstance(music_selection, dict) and music_selection:
+        config["music_selection"] = music_selection
+    title = config.get("title", concept)
+    return db.create_episode(title, config)
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +743,6 @@ def _template_fallback(concept: str, characters: list[str] | None = None) -> dic
         "video_mode": "hybrid",
         "tts_voiceover": False,
         "music_track": "trap_808",
-        "music_volume": 0.18,
+        "music_volume": 0.20,
         "scenes": scenes,
     }

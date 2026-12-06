@@ -13,7 +13,9 @@ import {
   Clock,
   TrendingUp,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import { workflows as wfApi, type Workflow } from "@/lib/api";
+import { trackProductEvent } from "@/hooks/useAnalytics";
 import {
   Button,
   Card,
@@ -82,9 +84,10 @@ function WorkflowsList() {
 
   return (
     <div className="px-6 py-6 max-w-[1300px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             My Workflows
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -94,11 +97,12 @@ function WorkflowsList() {
         <Button
           variant="primary"
           icon={<Sparkles className="h-3.5 w-3.5" />}
-          onClick={() => navigate("/generate")}
+          onClick={() => navigate("/pipeline")}
         >
-          New generation
+          Open workflow builder
         </Button>
       </div>
+      </BlurFade>
 
       {wfs && wfs.length > 0 && (
         <div className="flex items-center gap-3 flex-wrap">
@@ -131,7 +135,7 @@ function WorkflowsList() {
               <Button
                 variant="primary"
                 icon={<Sparkles className="h-3.5 w-3.5" />}
-                onClick={() => navigate("/generate")}
+                onClick={() => navigate("/drama")}
               >
                 Create your first
               </Button>
@@ -182,10 +186,21 @@ function WorkflowCard({ wf, onChange }: { wf: Workflow; onChange: () => void }) 
     navigate(`/workflows/${copy.id}`);
   }
 
+  async function handleRun(e: React.MouseEvent) {
+    e.stopPropagation();
+    trackProductEvent("workflow_run", {
+      feature: "pipeline_builder",
+      metadata: { workflow_id: wf.id, studio: wf.studio, source: "card" },
+    });
+    const r = await wfApi.run(wf.id, { auto_generate: false });
+    toast({ title: "Workflow run created", description: `Episode #${r.episode_id}`, tone: "emerald" });
+    navigate(`/episodes/${r.episode_id}`);
+  }
+
   return (
     <div
       onClick={() => navigate(`/workflows/${wf.id}`)}
-      className="group relative overflow-hidden rounded-xl ring-1 ring-white/[0.06] hover:ring-violet-500/30 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 cursor-pointer"
+      className="group relative overflow-hidden rounded-xl ring-1 ring-zinc-200 hover:ring-zinc-300 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 cursor-pointer"
     >
       {studio && (
         <div
@@ -208,7 +223,7 @@ function WorkflowCard({ wf, onChange }: { wf: Workflow; onChange: () => void }) 
           </div>
         )}
 
-        <div className="text-[14px] font-semibold text-zinc-100 mb-1 truncate">
+        <div className="text-[14px] font-semibold text-zinc-900 mb-1 truncate">
           {wf.name}
         </div>
         {wf.description && (
@@ -232,9 +247,16 @@ function WorkflowCard({ wf, onChange }: { wf: Workflow; onChange: () => void }) 
         {/* Hover actions */}
         <div className="absolute top-0 right-0 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
           <button
+            onClick={handleRun}
+            title="Run"
+            className="p-1.5 rounded-md text-zinc-500 hover:text-emerald-300 hover:bg-emerald-500/10 transition"
+          >
+            <Play className="h-3 w-3" />
+          </button>
+          <button
             onClick={handleDuplicate}
             title="Duplicate"
-            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.06] transition"
+            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
           >
             <Copy className="h-3 w-3" />
           </button>
@@ -288,7 +310,17 @@ function WorkflowDetail({ id }: { id: number }) {
     : null;
 
   async function handleRun() {
+    if (!wf) return;
     setBusy(true);
+    trackProductEvent("workflow_run", {
+      feature: "pipeline_builder",
+      metadata: {
+        workflow_id: id,
+        studio: wf.studio,
+        auto_generate: autoBuild,
+        source: "detail",
+      },
+    });
     try {
       const r = await wfApi.run(id, {
         concept: concept.trim() || undefined,
@@ -317,6 +349,10 @@ function WorkflowDetail({ id }: { id: number }) {
       name: editName.trim(),
       description: editDesc.trim(),
     });
+    trackProductEvent("workflow_save", {
+      feature: "pipeline_builder",
+      metadata: { workflow_id: id, studio: wf!.studio },
+    });
     setWf(updated);
     setEditing(false);
     toast({ title: "Workflow updated", tone: "emerald" });
@@ -333,7 +369,7 @@ function WorkflowDetail({ id }: { id: number }) {
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
       <button
         onClick={() => navigate("/workflows")}
-        className="flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-200 transition"
+        className="flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-800 transition"
       >
         <ArrowLeft className="h-3.5 w-3.5" /> All workflows
       </button>
@@ -360,7 +396,7 @@ function WorkflowDetail({ id }: { id: number }) {
                 className="input mt-1 text-xl font-semibold"
               />
             ) : (
-              <h1 className="text-2xl font-semibold tracking-tight text-zinc-100 truncate">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-900 truncate">
                 {wf.name}
               </h1>
             )}
@@ -438,9 +474,9 @@ function WorkflowDetail({ id }: { id: number }) {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 rounded-lg bg-white/[0.02] ring-1 ring-inset ring-white/[0.04]">
+            <div className="flex items-center justify-between p-3 rounded-lg bg-zinc-50 ring-1 ring-inset ring-white/[0.04]">
               <div>
-                <div className="text-[12.5px] font-medium text-zinc-200">
+                <div className="text-[12.5px] font-medium text-zinc-800">
                   Auto-render
                 </div>
                 <div className="text-[11px] text-zinc-500 mt-0.5">
@@ -450,7 +486,7 @@ function WorkflowDetail({ id }: { id: number }) {
               <button
                 onClick={() => setAutoBuild(!autoBuild)}
                 className={`relative h-5 w-9 rounded-full transition-colors ${
-                  autoBuild ? "bg-violet-600" : "bg-white/[0.08]"
+                  autoBuild ? "bg-zinc-800" : "bg-zinc-200"
                 }`}
               >
                 <span
@@ -465,7 +501,7 @@ function WorkflowDetail({ id }: { id: number }) {
           <div className="flex items-center justify-between mt-5 pt-4 border-t border-white/[0.04]">
             <div className="text-[11px] text-zinc-500">
               Est. cost{" "}
-              <span className="text-zinc-300 font-medium tnum">
+              <span className="text-zinc-700 font-medium tnum">
                 {studio?.estCost ?? "—"}
               </span>
             </div>
@@ -515,7 +551,7 @@ function WorkflowDetail({ id }: { id: number }) {
                     <span className="text-zinc-500 capitalize truncate">
                       {k.replace(/_/g, " ")}
                     </span>
-                    <span className="text-zinc-300 font-mono truncate text-right">
+                    <span className="text-zinc-700 font-mono truncate text-right">
                       {typeof v === "object"
                         ? Array.isArray(v)
                           ? `[${v.length}]`
@@ -532,7 +568,7 @@ function WorkflowDetail({ id }: { id: number }) {
                 );
                 toast({ title: "Config copied", tone: "emerald" });
               }}
-              className="mt-3 flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-200 transition"
+              className="mt-3 flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-800 transition"
             >
               <Copy className="h-3 w-3" /> Copy full config
             </button>

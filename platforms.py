@@ -25,6 +25,12 @@ PLATFORM_PRESETS = {
         "video_bitrate": "8M",
         "filename_suffix": "_shorts",
     },
+    "meta": {
+        "size": (1080, 1920),
+        "fps": 30,
+        "video_bitrate": "8M",
+        "filename_suffix": "_meta",
+    },
 }
 
 

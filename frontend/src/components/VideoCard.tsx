@@ -8,7 +8,8 @@ import { StatusPill } from "./ui";
 export function VideoCard({ ep }: { ep: Episode }) {
   const vidRef = useRef<HTMLVideoElement>(null);
   const [hover, setHover] = useState(false);
-  const hasOutput = ep.status === "done" && ep.output_path;
+  const [outputMissing, setOutputMissing] = useState(false);
+  const hasOutput = ep.status === "done" && ep.output_path && !outputMissing;
 
   return (
     <Link
@@ -24,18 +25,26 @@ export function VideoCard({ ep }: { ep: Episode }) {
           if (vidRef.current) vidRef.current.currentTime = 0;
         }
       }}
-      className="group relative block aspect-[9/16] rounded-xl overflow-hidden ring-1 ring-white/[0.06] hover:ring-violet-500/30 transition-all bg-ink-900"
+      className="group relative block aspect-[9/16] rounded-xl overflow-hidden ring-1 ring-zinc-200 hover:ring-zinc-300 transition-all bg-ink-900"
     >
       {hasOutput ? (
         <video
           ref={vidRef}
-          src={api.outputUrl(ep.id)}
+          src={ep.playback_url || api.outputUrl(ep.id)}
           muted
           loop
           playsInline
           preload="metadata"
           className="absolute inset-0 w-full h-full object-cover"
+          onError={() => setOutputMissing(true)}
         />
+      ) : outputMissing ? (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-gradient-to-br from-ink-800 to-ink-900 px-3 text-center">
+          <Clock className="h-6 w-6 text-amber-600/80" />
+          <span className="text-[10px] text-amber-200/90 leading-snug">
+            Video file missing on server — open episode to re-render
+          </span>
+        </div>
       ) : (
         <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-ink-800 to-ink-900">
           <Clock className="h-6 w-6 text-zinc-700" />

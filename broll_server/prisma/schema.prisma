@@ -1,0 +1,160 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Client {
+  id         String          @id @default(uuid())
+  name       String
+  webhookUrl String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  avatars    Avatar[]
+  hookBank   HookBankEntry[]
+}
+
+model Avatar {
+  id              String           @id @default(uuid())
+  clientId        String
+  client          Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  videoCount      Int              @default(5)
+  introPath       String?
+  outroPath       String?
+  outroEnabled    Boolean          @default(false)
+  introEnabled    Boolean          @default(false)
+  brollsPerVideo  Int              @default(1)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  usernames       Username[]
+  clips           Clip[]
+  clipGroups      ClipGroup[]
+  generatedVideos GeneratedVideo[]
+  incomingVideos  IncomingVideo[]
+}
+
+model ClipGroup {
+  id          String   @id @default(uuid())
+  avatarId    String
+  avatar      Avatar   @relation(fields: [avatarId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  clips       Clip[]
+
+  @@unique([avatarId, slug])
+  @@index([avatarId])
+}
+
+model IncomingVideo {
+  id         String   @id @default(uuid())
+  avatarId   String
+  avatar     Avatar   @relation(fields: [avatarId], references: [id], onDelete: Cascade)
+  sourceUrl  String?
+  sourcePath String?
+  outputPath String?
+  status     String   @default("pending")
+  metadata   String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model Username {
+  id             String           @id @default(uuid())
+  avatarId       String
+  avatar         Avatar           @relation(fields: [avatarId], references: [id], onDelete: Cascade)
+  handle         String
+  platform       String           @default("instagram")
+  createdAt      DateTime         @default(now())
+  assignedVideos GeneratedVideo[]
+}
+
+model GeneratedVideo {
+  id            String         @id @default(uuid())
+  avatarId      String
+  avatar        Avatar         @relation(fields: [avatarId], references: [id], onDelete: Cascade)
+  usernameId    String?
+  username      Username?      @relation(fields: [usernameId], references: [id], onDelete: SetNull)
+  audioId       String?
+  audio         TrendingAudio? @relation(fields: [audioId], references: [id], onDelete: SetNull)
+  captionText   String
+  captionStyle  String         @default("bold-center")
+  outputPath    String?
+  status        String         @default("pending")
+  editPlan      String?
+  planModel     String?
+  planStatus    String?
+  planReasoning String?
+  planCreatedAt DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+}
+
+model Clip {
+  id          String     @id @default(uuid())
+  avatarId    String
+  avatar      Avatar     @relation(fields: [avatarId], references: [id], onDelete: Cascade)
+  filename    String
+  filepath    String
+  duration    Float?
+  width       Int?
+  height      Int?
+  type        String     @default("broll")
+  order       Int        @default(0)
+  trimStart   Float      @default(0)
+  trimEnd     Float?
+  clipGroupId String?
+  clipGroup   ClipGroup? @relation(fields: [clipGroupId], references: [id], onDelete: SetNull)
+  createdAt   DateTime   @default(now())
+
+  @@index([avatarId, type, clipGroupId])
+}
+
+model TrendingAudio {
+  id              String           @id @default(uuid())
+  title           String
+  artist          String?
+  platform        String           @default("instagram")
+  sourceUrl       String?
+  filePath        String?
+  duration        Float?
+  genre           String?
+  tags            String?
+  usageCount      Int              @default(0)
+  status          String           @default("discovered")
+  scrapedAt       DateTime         @default(now())
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  generatedVideos GeneratedVideo[]
+}
+
+model CaptionSuggestion {
+  id        String   @id @default(uuid())
+  avatarId  String
+  text      String
+  tone      String?
+  selected  Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model HookBankEntry {
+  id         String    @id @default(uuid())
+  clientId   String
+  client     Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  text       String
+  isSeed     Boolean   @default(true)
+  parentId   String?
+  timesUsed  Int       @default(0)
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([clientId, timesUsed])
+}

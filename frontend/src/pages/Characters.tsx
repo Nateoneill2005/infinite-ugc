@@ -11,13 +11,19 @@ import {
   X,
   ScanFace,
   Volume2,
+  Users,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
+  apiMediaUrl,
   characters as charApi,
   clones as cloneApi,
   type Character,
   type Clone,
 } from "@/lib/api";
+import { useClientContext } from "@/hooks/useClientContext";
+import { BrandFilterSelect } from "@/components/BrandSelect";
+import { brandDisplayName } from "@/lib/brandLabels";
 import {
   Button,
   Card,
@@ -29,14 +35,15 @@ import {
 
 type Tab = "characters" | "clones";
 
-export default function Characters() {
+export default function Characters({ embedded }: { embedded?: boolean } = {}) {
+  const { clientId, setClientId, clientList } = useClientContext();
   const [tab, setTab] = useState<Tab>("characters");
   const [chars, setChars] = useState<Character[] | null>(null);
   const [cloneList, setCloneList] = useState<Clone[] | null>(null);
   const [q, setQ] = useState("");
 
   function loadChars() {
-    charApi.list().then(setChars).catch(() => setChars([]));
+    charApi.list(clientId).then(setChars).catch(() => setChars([]));
   }
   function loadClones() {
     cloneApi.list().then(setCloneList).catch(() => setCloneList([]));
@@ -44,31 +51,59 @@ export default function Characters() {
   useEffect(() => {
     loadChars();
     loadClones();
-  }, []);
+  }, [clientId]);
 
   return (
-    <div className="px-6 py-6 max-w-[1200px] mx-auto space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
-            Cast Library
-          </h1>
-          <p className="text-[13px] text-zinc-500 mt-1">
-            Characters, clones, and voice profiles
-          </p>
+    <div
+      className={
+        embedded
+          ? "h-full overflow-y-auto px-4 py-4 sm:px-6 space-y-6 max-w-[1200px] mx-auto"
+          : "px-6 py-6 max-w-[1200px] mx-auto space-y-6"
+      }
+    >
+      {!embedded && (
+        <BlurFade delay={0.05} inView>
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-zinc-100 to-zinc-50 ring-1 ring-zinc-200 text-[#1e40af] mt-0.5">
+                <Users className="h-4 w-4" />
+              </div>
+              <div>
+                <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Cast Library</h1>
+                <p className="text-[13px] text-zinc-500 mt-0.5">
+                  Characters, clones, and voice profiles
+                  {clientId ? ` · ${brandDisplayName(clientId, clientList)}` : ""}
+                </p>
+              </div>
+              <BrandFilterSelect
+                value={clientId}
+                onChange={setClientId}
+                brands={clientList}
+              />
+            </div>
+          </div>
+        </BlurFade>
+      )}
+      {embedded && (
+        <div className="flex justify-end">
+          <BrandFilterSelect
+            value={clientId}
+            onChange={setClientId}
+            brands={clientList}
+          />
         </div>
-      </div>
+      )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 p-0.5 bg-white/[0.03] rounded-lg ring-1 ring-white/[0.06] w-fit">
+      <div className="flex items-center gap-1 p-0.5 bg-zinc-50 rounded-lg ring-1 ring-zinc-200 w-fit">
         {(["characters", "clones"] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
             className={`px-4 py-1.5 rounded-md text-[13px] font-medium transition ${
               tab === t
-                ? "bg-white/[0.08] text-zinc-100 shadow-sm"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-200 text-zinc-900 shadow-sm"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
           >
             {t === "characters" ? `Characters (${chars?.length ?? "…"})` : `Clones (${cloneList?.length ?? "…"})`}
@@ -191,13 +226,13 @@ function CharactersTab({
               </Button>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-zinc-600">
-              <div className="flex-1 h-px bg-white/[0.06]" />
+              <div className="flex-1 h-px bg-zinc-100" />
               <span>OR</span>
-              <div className="flex-1 h-px bg-white/[0.06]" />
+              <div className="flex-1 h-px bg-zinc-100" />
             </div>
             <button
               onClick={() => fileRef.current?.click()}
-              className="w-full flex items-center justify-center gap-2 py-4 rounded-lg border border-dashed border-white/[0.1] text-[12.5px] text-zinc-400 hover:border-violet-500/50 hover:text-violet-300 hover:bg-violet-500/[0.03] transition"
+              className="w-full flex items-center justify-center gap-2 py-4 rounded-lg border border-dashed border-zinc-300 text-[12.5px] text-zinc-400 hover:border-violet-500/50 hover:text-zinc-700 hover:bg-zinc-50 transition"
             >
               <Upload className="h-3.5 w-3.5" />
               Upload reference image
@@ -231,15 +266,15 @@ function CharactersTab({
           {filtered!.map((ch) => (
             <Card key={ch.id} className="p-3 group" hover>
               <div className="flex items-center gap-3">
-                <div className="shrink-0 w-12 h-12 rounded-lg bg-white/[0.04] ring-1 ring-white/[0.06] flex items-center justify-center overflow-hidden">
+                <div className="shrink-0 w-12 h-12 rounded-lg bg-zinc-100 ring-1 ring-zinc-200 flex items-center justify-center overflow-hidden">
                   {ch.reference_image_path ? (
-                    <img src={`/api/characters/${ch.id}/image`} alt={ch.name} className="w-full h-full object-cover" />
+                    <img src={apiMediaUrl(`/api/characters/${ch.id}/image`)} alt={ch.name} className="w-full h-full object-cover" />
                   ) : (
                     <UserIcon className="h-5 w-5 text-zinc-600" />
                   )}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium text-zinc-100 truncate">{ch.name}</div>
+                  <div className="text-[13px] font-medium text-zinc-900 truncate">{ch.name}</div>
                   <div className="text-[11px] text-zinc-500 mt-0.5 flex items-center gap-2">
                     {ch.voice_id && (
                       <span className="inline-flex items-center gap-1">
@@ -389,7 +424,7 @@ function ClonesTab({
                 {faceFiles.map((f, i) => (
                   <div
                     key={i}
-                    className="relative w-16 h-16 rounded-lg ring-1 ring-white/[0.06] overflow-hidden group/thumb"
+                    className="relative w-16 h-16 rounded-lg ring-1 ring-zinc-200 overflow-hidden group/thumb"
                   >
                     <img
                       src={URL.createObjectURL(f)}
@@ -407,7 +442,7 @@ function ClonesTab({
                 {faceFiles.length < 8 && (
                   <button
                     onClick={() => faceRef.current?.click()}
-                    className="w-16 h-16 rounded-lg border border-dashed border-white/[0.1] flex items-center justify-center text-zinc-500 hover:border-violet-500/40 hover:text-violet-300 transition"
+                    className="w-16 h-16 rounded-lg border border-dashed border-zinc-300 flex items-center justify-center text-zinc-500 hover:border-violet-500/40 hover:text-zinc-700 transition"
                   >
                     <ImagePlus className="h-4 w-4" />
                   </button>
@@ -432,9 +467,9 @@ function ClonesTab({
                 Voice sample <span className="text-zinc-600">(optional)</span>
               </label>
               {voiceFile ? (
-                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] ring-1 ring-white/[0.06]">
+                <div className="flex items-center gap-2 p-2.5 rounded-lg bg-zinc-50 ring-1 ring-zinc-200">
                   <Mic className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                  <span className="text-[12px] text-zinc-300 truncate flex-1">{voiceFile.name}</span>
+                  <span className="text-[12px] text-zinc-700 truncate flex-1">{voiceFile.name}</span>
                   <span className="text-[10px] text-zinc-600 tnum shrink-0">
                     {(voiceFile.size / 1024 / 1024).toFixed(1)} MB
                   </span>
@@ -448,7 +483,7 @@ function ClonesTab({
               ) : (
                 <button
                   onClick={() => voiceRef.current?.click()}
-                  className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-white/[0.1] text-[12px] text-zinc-400 hover:border-emerald-500/40 hover:text-emerald-300 hover:bg-emerald-500/[0.03] transition"
+                  className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-zinc-300 text-[12px] text-zinc-400 hover:border-emerald-500/40 hover:text-emerald-300 hover:bg-emerald-500/[0.03] transition"
                 >
                   <Mic className="h-3.5 w-3.5" />
                   Upload voice sample (3–30s audio)
@@ -519,7 +554,7 @@ function ClonesTab({
               <Card key={clone.id} className="p-4 group" hover>
                 <div className="flex items-start justify-between mb-3">
                   <div>
-                    <div className="text-[14px] font-semibold text-zinc-100">
+                    <div className="text-[14px] font-semibold text-zinc-900">
                       {clone.name}
                     </div>
                     {clone.style_notes && (
@@ -541,7 +576,7 @@ function ClonesTab({
                   {faces.slice(0, 4).map((a) => (
                     <div
                       key={a.id}
-                      className="w-12 h-12 rounded-lg ring-1 ring-white/[0.06] overflow-hidden"
+                      className="w-12 h-12 rounded-lg ring-1 ring-zinc-200 overflow-hidden"
                     >
                       <img
                         src={cloneApi.assetUrl(clone.id, a.id)}
@@ -551,7 +586,7 @@ function ClonesTab({
                     </div>
                   ))}
                   {faces.length > 4 && (
-                    <div className="w-12 h-12 rounded-lg bg-white/[0.04] ring-1 ring-white/[0.06] flex items-center justify-center text-[10px] text-zinc-500">
+                    <div className="w-12 h-12 rounded-lg bg-zinc-100 ring-1 ring-zinc-200 flex items-center justify-center text-[10px] text-zinc-500">
                       +{faces.length - 4}
                     </div>
                   )}
@@ -578,7 +613,7 @@ function ClonesTab({
                     </span>
                   )}
                   {clone.voice_id && (
-                    <span className="inline-flex items-center gap-1 text-violet-400">
+                    <span className="inline-flex items-center gap-1 text-[#1e40af]">
                       <span className="dot bg-violet-400" />
                       Cloned
                     </span>

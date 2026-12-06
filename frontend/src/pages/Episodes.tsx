@@ -1,7 +1,11 @@
-import { useEffect, useState, useMemo } from "react";
-import { Link } from "react-router-dom";
-import { Sparkles, Film, Search, LayoutGrid, List, Play } from "lucide-react";
+import { useCallback, useEffect, useState, useMemo } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Sparkles, Film, Search, LayoutGrid, List, Play, Wand2 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import { episodes as api, type Episode } from "@/lib/api";
+import { useAuthPoll } from "@/hooks/useAuthPoll";
+import { useAuth } from "@/hooks/useAuth";
+import { useUgcBuildActive } from "@/hooks/useUgcBuildActive";
 import {
   Button,
   Card,
@@ -12,18 +16,42 @@ import {
 } from "@/components/ui";
 import { VideoCard } from "@/components/VideoCard";
 import { EpisodeFeed } from "@/components/EpisodeFeed";
+import { MarkWinningButton } from "@/components/MarkWinningButton";
+import { STUDIO_BUILD_PATH } from "@/lib/studioHandoff";
 
 type View = "grid" | "list" | "feed";
 
+function isFailedEpisode(status: string): boolean {
+  return status === "error" || status === "failed";
+}
+
 export default function Episodes() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const ugcBuilding = useUgcBuildActive();
   const [eps, setEps] = useState<Episode[] | null>(null);
   const [tab, setTab] = useState("all");
   const [view, setView] = useState<View>("grid");
   const [q, setQ] = useState("");
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api.list().then(setEps).catch(() => setEps([]));
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    const onChanged = () => load();
+    window.addEventListener("ds:episodes-changed", onChanged);
+    return () => window.removeEventListener("ds:episodes-changed", onChanged);
+  }, [load]);
+
+  const hasRunning = (eps ?? []).some(
+    (e) => e.status === "running" || e.status === "queued",
+  );
+  useAuthPoll(load, 4000, !!user && (hasRunning || ugcBuilding));
 
   const counts = useMemo(() => {
     if (!eps) return { all: 0, running: 0, done: 0, draft: 0, error: 0 };
@@ -32,14 +60,14 @@ export default function Episodes() {
       running: eps.filter((e) => e.status === "running").length,
       done: eps.filter((e) => e.status === "done").length,
       draft: eps.filter((e) => e.status === "draft").length,
-      error: eps.filter((e) => e.status === "error").length,
+      error: eps.filter((e) => isFailedEpisode(e.status)).length,
     };
   }, [eps]);
 
   const filtered = useMemo(() => {
     if (!eps) return [];
     return eps
-      .filter((e) => tab === "all" || e.status === tab)
+      .filter((e) => tab === "all" || (tab === "error" ? isFailedEpisode(e.status) : e.status === tab))
       .filter((e) =>
         q ? e.title.toLowerCase().includes(q.toLowerCase()) : true
       );
@@ -47,21 +75,26 @@ export default function Episodes() {
 
   return (
     <div className="px-6 py-6 max-w-[1400px] mx-auto space-y-6">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
-            Episodes
-          </h1>
-          <p className="text-[13px] text-zinc-500 mt-1">
-            All your generated content
-          </p>
+      <BlurFade delay={0.05} inView>
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-zinc-100 to-zinc-50 ring-1 ring-zinc-200 text-[#1e40af] mt-0.5">
+            <Film className="h-4 w-4" />
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-900">My Videos</h1>
+            <p className="text-[13px] text-zinc-500 mt-0.5">All your generated content</p>
+          </div>
         </div>
-        <Link to="/generate">
-          <Button variant="primary" icon={<Sparkles className="h-3.5 w-3.5" />}>
-            New generation
-          </Button>
-        </Link>
+        <Button
+          variant="primary"
+          icon={<Wand2 className="h-3.5 w-3.5" />}
+          onClick={() => navigate(STUDIO_BUILD_PATH)}
+        >
+          New UGC ad
+        </Button>
       </div>
+      </BlurFade>
 
       {/* Toolbar */}
       <div className="flex items-center gap-3 flex-wrap">
@@ -87,13 +120,13 @@ export default function Episodes() {
           />
         </div>
 
-        <div className="inline-flex p-0.5 bg-white/[0.02] ring-1 ring-inset ring-white/[0.06] rounded-lg">
+        <div className="inline-flex p-0.5 bg-zinc-50 ring-1 ring-inset ring-zinc-200 rounded-lg">
           <button
             onClick={() => setView("grid")}
             className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition ${
               view === "grid"
-                ? "bg-white/[0.06] text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-900"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
             title="Grid view"
           >
@@ -103,8 +136,8 @@ export default function Episodes() {
             onClick={() => setView("list")}
             className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition ${
               view === "list"
-                ? "bg-white/[0.06] text-zinc-100"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-900"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
             title="List view"
           >
@@ -114,8 +147,8 @@ export default function Episodes() {
             onClick={() => setView("feed")}
             className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition ${
               view === "feed"
-                ? "bg-violet-500/20 text-violet-200"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-800"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
             title="TikTok-style feed"
           >
@@ -140,19 +173,30 @@ export default function Episodes() {
         <Card className="p-0">
           <EmptyState
             icon={<Film className="h-6 w-6" />}
-            title={q ? "No matches" : "No episodes"}
+            title={q ? "No matches" : "No videos yet"}
             description={
               q
                 ? `Nothing matches "${q}"`
-                : "Generate your first video to get started"
+                : "Build your first UGC ad in Studio — walking selfie, POV unboxing, or testimonial."
             }
             action={
               !q && (
-                <Link to="/generate">
-                  <Button variant="primary" icon={<Sparkles className="h-3.5 w-3.5" />}>
-                    Create first episode
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button
+                    variant="primary"
+                    icon={<Wand2 className="h-3.5 w-3.5" />}
+                    onClick={() => navigate(STUDIO_BUILD_PATH)}
+                  >
+                    Open UGC Studio Build
                   </Button>
-                </Link>
+                  <Button
+                    variant="secondary"
+                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                    onClick={() => navigate("/drama")}
+                  >
+                    AI Drama
+                  </Button>
+                </div>
               )
             }
           />
@@ -165,23 +209,32 @@ export default function Episodes() {
         </div>
       ) : (
         <Card className="p-0 overflow-hidden">
-          <div className="divide-y divide-white/[0.04]">
+          <div className="divide-y divide-zinc-100">
             {filtered.map((ep) => (
               <Link
                 key={ep.id}
                 to={`/episodes/${ep.id}`}
-                className="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.02] transition group"
+                className="flex items-center gap-3 px-4 py-3 hover:bg-zinc-50 transition group"
               >
                 <div className="text-[11px] text-zinc-600 tnum w-8">
                   #{ep.id}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] text-zinc-200 truncate group-hover:text-white">
+                  <div className="text-[13px] text-zinc-800 truncate group-hover:text-white">
                     {ep.title}
                   </div>
                   <div className="text-[11px] text-zinc-500 mt-0.5">
                     {new Date(ep.created_at * 1000).toLocaleString()}
                   </div>
+                </div>
+                <div className="flex items-center gap-2" onClick={(e) => e.preventDefault()}>
+                  <MarkWinningButton
+                    sourceType="episode"
+                    episodeId={ep.id}
+                    sourceId={ep.id}
+                    title={ep.title}
+                    size="xs"
+                  />
                 </div>
                 <StatusPill status={ep.status} />
               </Link>

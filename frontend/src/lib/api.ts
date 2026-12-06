@@ -3,19 +3,18 @@
 const API_ROOT = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 /** Same-origin `/api` in production (Vercel proxy); full URL optional for local override. */
 const BASE = API_ROOT ? `${API_ROOT}/api` : "/api";
-/** Direct Railway origin — bypasses Vercel's 120s proxy timeout for long jobs (clone-reel). */
-const RAILWAY_API_ORIGIN = (
-  (import.meta.env.VITE_RAILWAY_API_URL as string | undefined) ||
-  "https://127.0.0.1:8080"
-).replace(/\/$/, "");
+/** Direct Railway origin — bypasses Vercel's ~120s proxy timeout for long jobs (clone-reel, URL-to-Ad). */
+
 
 function longRunningApiBase(): string {
-  if (API_ROOT) return `${API_ROOT}/api`;
-  return `${RAILWAY_API_ORIGIN}/api`;
+  return `${BASE}`;
 }
 
 const ACCESS_TOKEN_KEY = "ds_access_token";
 const REFRESH_TOKEN_KEY = "ds_refresh_token";
+
+/** All Infinite UGC short-form video builds are vertical TikTok/Reels format. */
+export const UGC_VIDEO_ASPECT_RATIO = "9:16" as const;
 
 // ── Auth token management ───────────────────────────────────────
 
@@ -185,6 +184,18 @@ function _storeAuthTokens(data: { token: string; refresh_token?: string }) {
 
 // ── Core request function ───────────────────────────────────────
 
+export class ApiRequestError extends Error {
+  status: number;
+  upstreamStatus?: number;
+
+  constructor(message: string, status: number, upstreamStatus?: number) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+    this.upstreamStatus = upstreamStatus;
+  }
+}
+
 function _isPublicAuthPath(path: string): boolean {
   return (
     path === "/auth/login" ||
@@ -193,7 +204,8 @@ function _isPublicAuthPath(path: string): boolean {
     path === "/auth/dev-session" ||
     path.startsWith("/auth/forgot-password") ||
     path.startsWith("/auth/reset-password") ||
-    path === "/avatars/builtin"
+    path === "/avatars/builtin" ||
+    path.startsWith("/public/whitelabel")
   );
 }
 
@@ -244,6 +256,62 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
         new CustomEvent("ds:billing:upgrade_required", {
           detail: { message },
         }),
+      );
+    }
+    throw new ApiRequestError(
+      message,
+      res.status,
+      typeof err.upstream_status === "number" ? err.upstream_status : undefined,
+    );
+  }
+  return res.json();
+}
+
+/** Same as `request` but hits Railway directly in production (avoids Vercel ~120s proxy timeout). */
+async function longRunningRequest<T>(path: string, opts?: RequestInit): Promise<T> {
+  if (_sessionExpired && !_isPublicAuthPath(path)) {
+    throw new Error("Session expired");
+  }
+  const sid =
+    typeof sessionStorage !== "undefined"
+      ? sessionStorage.getItem("ds_session_id") || ""
+      : "";
+  const { headers: extraHeaders, ...restOpts } = opts ?? {};
+  const authHeaders: Record<string, string> = {};
+  const initialToken = getAccessToken();
+  if (initialToken) authHeaders.Authorization = `Bearer ${initialToken}`;
+
+  const apiBase = longRunningApiBase();
+  const doFetch = (token?: string | null) =>
+    fetch(`${apiBase}${path}`, {
+      ...restOpts,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(sid ? { "X-Session-Id": sid } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : authHeaders),
+        ...(extraHeaders as Record<string, string>),
+      },
+    });
+
+  let res = await doFetch();
+  if (res.status === 401 && !_isPublicAuthPath(path)) {
+    const newToken = await _tryRefresh();
+    if (newToken) {
+      res = await doFetch(newToken);
+    } else if (initialToken || getRefreshToken()) {
+      _markSessionExpired();
+      throw new Error("Session expired");
+    }
+  }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    const message = err.message || err.error || res.statusText;
+    if (res.status === 504 || res.status === 502) {
+      throw new Error(
+        message ||
+          "Request timed out while generating. Try fewer slides or retry in a moment.",
       );
     }
     throw new Error(message);
@@ -717,10 +785,68 @@ export interface BrandKit {
   do_say?: string | null;
   dont_say?: string | null;
   logo_path?: string | null;
+  company_website?: string | null;
+  company_name?: string | null;
+  industry?: string | null;
+  kb?: CompanyKb;
+  onboarding_source?: string | null;
   is_active: number;
   created_at: number;
   updated_at: number;
 }
+
+export interface CompanyKb {
+  company_name?: string;
+  tagline?: string;
+  industry?: string;
+  product_summary?: string;
+  flagship_products?: string[];
+  target_audience?: string;
+  pain_points?: string[];
+  key_benefits?: string[];
+  tone_of_voice?: string;
+  voice_traits?: string;
+  do_say?: string;
+  dont_say?: string;
+  competitor_hints?: string[];
+  suggested_hooks?: string[];
+}
+
+export interface OnboardingStatus {
+  completed: boolean;
+  step: string;
+  brand_kit_id?: number | null;
+  company_name?: string | null;
+}
+
+export const onboarding = {
+  status: () => request<OnboardingStatus>("/onboarding/status"),
+  setStep: (step: string) =>
+    request<{ ok: boolean; step: string }>("/onboarding/step", {
+      method: "PATCH",
+      body: JSON.stringify({ step }),
+    }),
+  analyzeWebsite: (data: {
+    url: string;
+    company_name?: string;
+    sells?: string;
+    customer?: string;
+  }) =>
+    request<{ url: string; kb: CompanyKb; page_context?: Record<string, string> }>(
+      "/onboarding/analyze-website",
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+  complete: (data: {
+    kb?: CompanyKb;
+    skip_kb?: boolean;
+    selected_path?: string;
+    website?: string;
+  }) =>
+    request<{ ok: boolean; brand_kit_id?: number | null; selected_path?: string }>(
+      "/onboarding/complete",
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+};
 
 export const brandKits = {
   list: () => request<BrandKit[]>("/brand_kits"),
@@ -775,6 +901,24 @@ export interface HookVariant {
   score_estimate: number;
 }
 
+export interface ViralityDimension {
+  key: string;
+  label: string;
+  score: number;
+  evidence?: string;
+}
+
+export interface ViralityFlaw {
+  severity: "critical" | "major" | "minor";
+  category: string;
+  title: string;
+  evidence: string;
+  fix: string;
+  segment?: string;
+  timestamp?: string;
+  score_cap?: number;
+}
+
 export interface EpisodeViralityScore {
   hook_strength: number;
   retention_score?: number;
@@ -783,8 +927,33 @@ export interface EpisodeViralityScore {
   brand_voice: number;
   composite: number;
   total_score?: number;
+  raw_composite?: number;
   verdict?: "auto_approve" | "review" | "rework";
   suggestion?: string;
+  watched_video?: boolean;
+  analysis_source?: "video" | "script";
+  script_prescore?: EpisodeViralityScore;
+  analyst_model?: string;
+  dimensions?: ViralityDimension[];
+  flaws?: ViralityFlaw[];
+  strengths?: string[];
+  score_caps_applied?: string[];
+}
+
+export interface HiggsfieldViralityScore {
+  overall_score?: number;
+  hook_strength?: number;
+  sustain_score?: number;
+  distraction_risk?: number;
+  peak_attention_sec?: number;
+  prescore_delta?: number;
+}
+
+export interface EpisodeViralityResponse {
+  virality_score?: EpisodeViralityScore | null;
+  higgsfield_score?: HiggsfieldViralityScore | null;
+  qa_status?: "pending" | "running" | "done" | "failed" | null;
+  status?: string;
 }
 
 /** @deprecated Use EpisodeViralityScore or ConceptViralityScore */
@@ -845,9 +1014,9 @@ export const virality = {
       method: "POST",
     }),
   get: (eid: number) =>
-    request<EpisodeViralityScore | null>(`/episodes/${eid}/virality_score`),
+    request<EpisodeViralityResponse | null>(`/episodes/${eid}/virality_score`),
   ensure: (eid: number) =>
-    request<EpisodeViralityScore | { status: string }>(
+    request<EpisodeViralityScore | EpisodeViralityResponse | { status: string }>(
       `/episodes/${eid}/virality_score/ensure`,
       { method: "POST" },
     ),
@@ -945,6 +1114,41 @@ export interface UserCostsSummary {
   lifetime_spend_usd?: number;
 }
 
+export interface ProviderKeyStatus {
+  name: string;
+  label: string;
+  group: string;
+  used_for: string;
+  docs: string;
+  configured: boolean;
+  masked: string;
+  source: string;
+  validated: boolean;
+}
+
+export interface KeysResponse {
+  keys: ProviderKeyStatus[];
+  /** Key names that can satisfy a generation requirement, in capability order. */
+  generation_keys: string[];
+  /** Capability -> capabilities still missing. Empty array = ready. */
+  generation: Record<string, string[]>;
+}
+
+export const keysApi = {
+  list: () => request<KeysResponse>("/keys"),
+  save: (name: string, value: string) =>
+    request<{ ok: boolean; key: ProviderKeyStatus }>(`/keys/${name}`, {
+      method: "PUT",
+      body: JSON.stringify({ value }),
+    }),
+  clear: (name: string) =>
+    request<{ ok: boolean }>(`/keys/${name}`, { method: "DELETE" }),
+  test: (name: string) =>
+    request<{ ok: boolean; message: string }>(`/keys/${name}/test`, {
+      method: "POST",
+    }),
+};
+
 export const system = {
   env: () => request<Record<string, boolean>>("/system/env"),
   costs: () => request<UserCostsSummary>("/costs/summary"),
@@ -1006,9 +1210,13 @@ export const library = {
     }),
   deleteImage: (imgId: number) =>
     request<{ ok: boolean }>(`/library/images/${imgId}`, { method: "DELETE" }),
-  imageUrl: (imgId: number) => `${BASE}/library/images/${imgId}/file`,
+  /** Auth query param for <img>/<video> (cannot send Authorization header). */
+  imageUrl: (imgId: number) =>
+    withAccessToken(`${BASE}/library/images/${imgId}/file`),
   videoUrl: (relPath: string) =>
-    `${BASE}/library/videos/file?path=${encodeURIComponent(relPath)}`,
+    withAccessToken(
+      `${BASE}/library/videos/file?path=${encodeURIComponent(relPath)}`,
+    ),
   uploadVideos: async (files: File[]) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
@@ -1091,15 +1299,22 @@ export const sequences = {
       "/sequences/carousel-presets"
     ),
   exportCarousel: async (id: number, platform = "original"): Promise<Blob> => {
-    const token = localStorage.getItem("token");
-    const res = await fetch(`${BASE}/sequences/${id}/export`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ platform }),
-    });
+    const doFetch = (token?: string | null) =>
+      fetch(`${BASE}/sequences/${id}/export`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ platform }),
+      });
+    let token = getAccessToken();
+    let res = await doFetch(token);
+    if (res.status === 401) {
+      token = await _tryRefresh();
+      if (token) res = await doFetch(token);
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: "Export failed" }));
       throw new Error(err.error || "Export failed");
@@ -1470,8 +1685,13 @@ export interface UrlToAdResult {
   suggested_cta: string;
   suggested_platforms: string[];
   competitor_angles: string[];
-  /** Seedance-ready video generation prompt (primary deliverable). */
+  /** Seedance-ready video generation prompt (segment 1 / primary). */
   seedance_prompt?: string;
+  seedance_style_id?: string;
+  duration_s?: number;
+  num_sections?: number;
+  target_seconds?: number;
+  sections?: CloneReelSection[];
   product_image_url?: string | null;
   product_images?: string[];
   image_scrape_note?: string;
@@ -1487,9 +1707,29 @@ export interface UrlToAdImportedImage {
   url: string;
 }
 
+/** Display URL for scraped external product images (proxied + auth for <img>). */
+export function urlToAdProductImageUrl(
+  imageUrl: string,
+  sourcePage?: string,
+): string {
+  if (!imageUrl) return imageUrl;
+  if (
+    imageUrl.startsWith("blob:") ||
+    imageUrl.startsWith("data:") ||
+    imageUrl.startsWith("/api/")
+  ) {
+    return apiMediaUrl(imageUrl);
+  }
+  const params = new URLSearchParams({ url: imageUrl });
+  if (sourcePage?.trim()) {
+    params.set("source_page", sourcePage.trim());
+  }
+  return apiMediaUrl(`/api/url-to-ad/proxy-image?${params.toString()}`);
+}
+
 export const urlToAd = {
   analyze: (url: string, clientId?: number) =>
-    request<UrlToAdResult>("/url-to-ad", {
+    longRunningRequest<UrlToAdResult>("/url-to-ad", {
       method: "POST",
       body: JSON.stringify({ url, client_id: clientId }),
     }),
@@ -1549,6 +1789,8 @@ export interface CloneReelResult {
   video_analyzed?: boolean;
   source_url?: string | null;
   platform?: string | null;
+  /** instagram120, yt-dlp+cookies, api, etc. — set when reel was fetched from URL */
+  instagram_download_method?: string | null;
   error?: string;
 }
 
@@ -1608,8 +1850,13 @@ export const cloneReel = {
         data.error ||
         (typeof errBody.detail === "string" ? errBody.detail : "") ||
         "";
+      if (!msg && res.status === 503) {
+        msg =
+          "Google Gemini is temporarily overloaded. Wait a minute and retry, or upload the MP4 directly.";
+      }
       if (!msg && res.status === 502) {
-        msg = "Video analysis failed. Try a shorter clip or upload MP4 directly.";
+        msg =
+          "Video analysis failed (server error). Try a shorter clip or upload MP4 directly.";
       }
       if (!msg) msg = res.statusText || "Clone reel analysis failed";
       throw new Error(msg);
@@ -1679,6 +1926,38 @@ export const editor = {
     }),
   delete: (id: number) =>
     request<{ ok: boolean }>(`/editor/projects/${id}`, { method: "DELETE" }),
+  uploadMedia: async (projectId: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const token = localStorage.getItem("token") || "";
+    const res = await fetch(`/api/editor/projects/${projectId}/media`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || res.statusText);
+    }
+    return res.json() as Promise<{ ok: boolean; url: string; filename: string }>;
+  },
+  export: (id: number) =>
+    request<{ ok: boolean; job_id: string; status: string }>(
+      `/editor/projects/${id}/export`,
+      { method: "POST" },
+    ),
+  exportStatus: (jobId: string) =>
+    request<{
+      id: string;
+      status: string;
+      error?: string;
+      download_url?: string;
+      output_path?: string;
+    }>(`/editor/export/${jobId}/status`),
+  downloadUrl: (projectId: number, jobId?: string) =>
+    jobId
+      ? `/api/editor/projects/${projectId}/download?job_id=${encodeURIComponent(jobId)}`
+      : `/api/editor/projects/${projectId}/download`,
 };
 
 // ── Export Jobs ─────────────────────────────────────────────
@@ -2205,6 +2484,29 @@ export const whiteLabel = {
     }),
 };
 
+export interface PublicWhiteLabelConfig {
+  client_id: number;
+  slug?: string | null;
+  brand_name: string;
+  logo_url: string | null;
+  primary_color: string;
+  secondary_color: string;
+  custom_domain?: string | null;
+  domain_verified?: boolean;
+  active?: boolean;
+}
+
+export const publicWhiteLabel = {
+  byDomain: (domain: string) =>
+    request<PublicWhiteLabelConfig>(
+      `/public/whitelabel?domain=${encodeURIComponent(domain)}`,
+    ),
+  bySlug: (slug: string) =>
+    request<PublicWhiteLabelConfig>(
+      `/public/whitelabel?slug=${encodeURIComponent(slug)}`,
+    ),
+};
+
 // ── Dubbing ────────────────────────────────────────────────
 
 export interface DubbingJob {
@@ -2401,71 +2703,6 @@ export interface LegalConfig {
   signup_pin_required?: boolean;
 }
 
-export const authApi = {
-  verifySignupPin: async (signupPin: string) => {
-    return request<{ ok: boolean }>("/auth/verify-signup-pin", {
-      method: "POST",
-      body: JSON.stringify({ signup_pin: signupPin }),
-    });
-  },
-
-  register: async (
-    email: string,
-    password: string,
-    name = "",
-    consent?: PolicyConsentPayload,
-    referralCode?: string,
-    signupPin?: string,
-  ) => {
-    _sessionExpired = false;
-    const data = await request<AuthResponse>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({
-        email,
-        password,
-        name,
-        consent,
-        referral_code: referralCode || undefined,
-        signup_pin: signupPin || undefined,
-      }),
-    });
-    _storeAuthTokens(data);
-    return data;
-  },
-
-  login: async (email: string, password: string) => {
-    _sessionExpired = false;
-    const data = await request<AuthResponse>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
-    _storeAuthTokens(data);
-    return data;
-  },
-
-  refresh: () => _tryRefresh(),
-
-  me: () => request<AuthUser>("/auth/me"),
-
-  /** Local dev only — issues JWT for seed admin when backend auth bypass is on. */
-  devSession: async (): Promise<AuthResponse | null> => {
-    try {
-      const res = await fetch(`${BASE}/auth/dev-session`, {
-        method: "POST",
-        credentials: "include",
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as AuthResponse;
-      _storeAuthTokens(data);
-      return data;
-    } catch {
-      return null;
-    }
-  },
-
-  logout: () =>
-    request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
-};
 
 // ── Pipelines (visual pipeline builder) ─────────────────────────
 
@@ -2633,6 +2870,7 @@ export interface VideoPlan {
   target_seconds: number;
   sections: StoryboardSection[];
   avatar_style: string;
+  aspect_ratio?: string;
   seedance_style_id?: string;
   status: "draft" | "generating" | "done" | "failed";
 }
@@ -2718,6 +2956,8 @@ export const ugcStudio = {
       auto_edit?: boolean;
       seedance_style_id?: string;
       creative_score?: ConceptViralityScore | Record<string, unknown>;
+      aspect_ratio?: string;
+      format?: string;
     },
   ) => {
     const token = typeof _accessToken === "string" ? _accessToken : "";
@@ -2749,6 +2989,8 @@ export const ugcStudio = {
         auto_edit: opts?.auto_edit,
         seedance_style_id: opts?.seedance_style_id,
         creative_score: opts?.creative_score,
+        aspect_ratio: UGC_VIDEO_ASPECT_RATIO,
+        format: UGC_VIDEO_ASPECT_RATIO,
       }),
     });
   },
@@ -2776,6 +3018,8 @@ export const ugcStudio = {
     /** When true (default), burn captions + mux BGM after stitch. */
     auto_edit?: boolean;
     creative_score?: ConceptViralityScore | Record<string, unknown>;
+    aspect_ratio?: string;
+    format?: string;
   }) => {
     const token = typeof _accessToken === "string" ? _accessToken : "";
     const sid = typeof sessionStorage !== "undefined"
@@ -2788,7 +3032,12 @@ export const ugcStudio = {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(sid ? { "X-Session-Id": sid } : {}),
       },
-      body: JSON.stringify({ concept, ...opts }),
+      body: JSON.stringify({
+        concept,
+        ...opts,
+        aspect_ratio: UGC_VIDEO_ASPECT_RATIO,
+        format: UGC_VIDEO_ASPECT_RATIO,
+      }),
     });
   },
 
@@ -2837,7 +3086,61 @@ export const ugcStudio = {
       method: "POST",
       body: JSON.stringify({ items, threshold }),
     }),
+
+  generateSlideshow: (data: SlideshowGenerateRequest) =>
+    longRunningRequest<SlideshowGenerateResult>("/ugc_studio/slideshow", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
+
+export interface SlideshowSlidePlan {
+  image_prompt: string;
+  on_image_text: string;
+  caption: string;
+}
+
+export interface SlideshowBeat {
+  image_id: number | null;
+  prompt: string;
+  caption: string;
+  notes: string;
+}
+
+export interface SlideshowGenerateRequest {
+  concept: string;
+  slide_count?: number;
+  platform?: "ig_carousel" | "tiktok" | "meta";
+  name?: string;
+  folder_id?: number;
+  avatar_id?: string;
+  actor_id?: string;
+  face_reference_media?: {
+    type: string;
+    url: string;
+    label?: string;
+    server_path?: string;
+    library_image_id?: number;
+  };
+  reference_avatars?: Array<{ id: string; url: string; label?: string; server_path?: string }>;
+  reference_media?: Array<Record<string, unknown>>;
+  reference_image_url?: string;
+}
+
+export interface SlideshowGenerateResult {
+  sequence_id: number;
+  name: string;
+  platform: string;
+  export_platform: string;
+  slide_count: number;
+  generated: number;
+  model: string;
+  slides: SlideshowSlidePlan[];
+  beats: SlideshowBeat[];
+  export_path: string;
+  export_hint: { method: string; body: { platform: string } };
+  reference_resolved?: boolean;
+}
 
 export type { ConceptViralityScore as UgcViralityScore };
 
@@ -3161,6 +3464,7 @@ export const operatorApi = {
     prompt?: string;
     action?: string;
     input?: Record<string, unknown>;
+    agentic?: boolean;
     context?: OperatorUgcContext;
     run_id?: number;
     approve?: boolean;
@@ -3638,6 +3942,7 @@ export interface AdminUsageBreakdown {
     cost_usd: number;
     revenue_usd: number;
   }>;
+  by_provider: { provider: string; cost_usd: number }[];
 }
 
 export interface AdminInvoice {
@@ -3654,6 +3959,13 @@ export interface AdminInvoice {
   created_at: string;
   paid_at?: string;
   notes?: string;
+}
+
+export interface CreditMarkupConfig {
+  markup: number;
+  env_default: number;
+  admin_override: boolean;
+  credit_usd: number;
 }
 
 export interface AdminUserCredits {
@@ -3676,196 +3988,6 @@ export interface AdminUserCredits {
   }>;
 }
 
-export const admin = {
-  check: () => request<{ is_admin: boolean }>("/admin/check"),
-  stats: () => request<AdminStats>("/admin/stats"),
-  health: () => request<AdminHealth>("/admin/health"),
-  salesAlerts: (limit = 50) =>
-    request<AdminSalesAlert[]>(`/admin/sales-alerts?limit=${limit}`),
-  users: {
-    list: (opts?: { minSpend?: number; sort?: "created" | "spend_lifetime" | "spend_month" }) => {
-      const params = new URLSearchParams();
-      if (opts?.minSpend != null && opts.minSpend > 0) {
-        params.set("min_spend", String(opts.minSpend));
-      }
-      if (opts?.sort) params.set("sort", opts.sort);
-      const q = params.toString();
-      return request<AdminUser[]>(`/admin/users${q ? `?${q}` : ""}`);
-    },
-    get: (id: number) => request<AdminUser>(`/admin/users/${id}`),
-    update: (id: number, data: Partial<AdminUser>) =>
-      request<AdminUser>(`/admin/users/${id}`, {
-        method: "PUT",
-        body: JSON.stringify(data),
-      }),
-    disable: (id: number) =>
-      request<{ ok: boolean }>(`/admin/users/${id}/disable`, { method: "POST" }),
-    enable: (id: number) =>
-      request<{ ok: boolean }>(`/admin/users/${id}/enable`, { method: "POST" }),
-    grantVip: (id: number) =>
-      request<AdminUser>(`/admin/users/${id}/grant-vip`, { method: "POST" }),
-    credits: (id: number) =>
-      request<AdminUserCredits>(`/admin/users/${id}/credits`),
-    setBillingEmail: (id: number, billingEmail: string) =>
-      request<{ ok: boolean }>(`/admin/users/${id}/billing-email`, {
-        method: "POST",
-        body: JSON.stringify({ billing_email: billingEmail }),
-      }),
-    addCredits: (id: number, credits: number, notes?: string) =>
-      request<{ ok: boolean }>(`/admin/users/${id}/add-credits`, {
-        method: "POST",
-        body: JSON.stringify({ credits, notes }),
-      }),
-  },
-  flags: {
-    list: () => request<Record<string, boolean>>("/admin/flags"),
-    set: (flag: string, enabled: boolean) =>
-      request<Record<string, boolean>>("/admin/flags", {
-        method: "POST",
-        body: JSON.stringify({ flag, enabled }),
-      }),
-  },
-  usage: {
-    breakdown: (period?: "7d" | "30d" | "all") =>
-      request<AdminUsageBreakdown>(`/admin/usage${period ? `?period=${period}` : ""}`),
-  },
-  invoices: {
-    list: () => request<AdminInvoice[]>("/admin/invoices"),
-    create: (data: { user_id: number; amount_usd: number; credits: number; billing_email: string; period_start: string; period_end: string; notes?: string }) =>
-      request<AdminInvoice>("/admin/invoices", {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
-    update: (id: string, data: Partial<AdminInvoice>) =>
-      request<AdminInvoice>(`/admin/invoices/${id}`, {
-        method: "PUT",
-        body: JSON.stringify(data),
-      }),
-    markPaid: (id: string) =>
-      request<AdminInvoice>(`/admin/invoices/${id}/paid`, { method: "POST" }),
-    send: (id: string) =>
-      request<{ ok: boolean }>(`/admin/invoices/${id}/send`, { method: "POST" }),
-  },
-  roles: {
-    list: () => request<AdminRole[]>("/admin/roles"),
-    set: (userId: number, role: string) =>
-      request<{ ok: boolean }>("/admin/roles", {
-        method: "POST",
-        body: JSON.stringify({ user_id: userId, role }),
-      }),
-    remove: (userId: number) =>
-      request<{ ok: boolean }>(`/admin/roles/${userId}`, { method: "DELETE" }),
-  },
-  maintenance: {
-    get: () => request<MaintenanceMode>("/admin/maintenance"),
-    set: (enabled: boolean, message?: string) =>
-      request<MaintenanceMode>("/admin/maintenance", {
-        method: "POST",
-        body: JSON.stringify({ enabled, message }),
-      }),
-  },
-  announcements: {
-    list: () => request<PlatformAnnouncement[]>("/admin/announcements"),
-    create: (data: { title: string; message: string; level?: string; expires_at?: number }) =>
-      request<{ id: number }>("/admin/announcements", {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
-    setActive: (id: number, active: boolean) =>
-      request<{ ok: boolean }>(`/admin/announcements/${id}/active`, {
-        method: "POST",
-        body: JSON.stringify({ active }),
-      }),
-  },
-  jobs: {
-    list: (status?: string) =>
-      request<{ stats: Record<string, number>; jobs: AdminJob[] }>(
-        `/admin/jobs${status ? `?status=${status}` : ""}`,
-      ),
-    retry: (id: number) =>
-      request<{ ok: boolean }>(`/admin/jobs/${id}/retry`, { method: "POST" }),
-    cancel: (id: number) =>
-      request<{ ok: boolean }>(`/admin/jobs/${id}/cancel`, { method: "POST" }),
-  },
-  running: () =>
-    request<{ episodes: AdminRunningEpisode[]; operator_runs: Record<string, unknown>[] }>(
-      "/admin/running",
-    ),
-  cancelEpisode: (id: number) =>
-    request<{ ok: boolean }>(`/admin/episodes/${id}/cancel`, { method: "POST" }),
-  auditLogs: (opts?: { limit?: number; userId?: number; action?: string }) => {
-    const p = new URLSearchParams();
-    if (opts?.limit) p.set("limit", String(opts.limit));
-    if (opts?.userId) p.set("user_id", String(opts.userId));
-    if (opts?.action) p.set("action", opts.action);
-    const q = p.toString();
-    return request<PlatformAuditLog[]>(`/admin/audit-logs${q ? `?${q}` : ""}`);
-  },
-  webhookDeliveries: (limit = 100) =>
-    request<WebhookDelivery[]>(`/admin/webhook-deliveries?limit=${limit}`),
-  scrapedContent: (opts?: { limit?: number; userId?: number }) => {
-    const p = new URLSearchParams();
-    if (opts?.limit) p.set("limit", String(opts.limit));
-    if (opts?.userId) p.set("user_id", String(opts.userId));
-    const q = p.toString();
-    return request<Record<string, unknown>[]>(`/admin/scraped-content${q ? `?${q}` : ""}`);
-  },
-  competitorAds: (limit = 50) =>
-    request<Record<string, unknown>[]>(`/admin/competitor-ads?limit=${limit}`),
-  workspaces: () => request<AdminWorkspace[]>("/admin/workspaces"),
-  teamMembers: () => request<AdminTeamMember[]>("/admin/team-members"),
-  partners: {
-    list: (limit = 100) =>
-      request<AdminPartner[]>(`/admin/partners?limit=${limit}`),
-    create: (data: AdminPartnerCreate) =>
-      request<AdminPartner>("/admin/partners", {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
-    update: (clientId: number, data: Partial<AdminPartnerUpdate>) =>
-      request<AdminPartner>(`/admin/partners/${clientId}`, {
-        method: "PUT",
-        body: JSON.stringify(data),
-      }),
-  },
-  cohorts: () => request<AdminCohortStats>("/admin/cohorts"),
-  dataCollection: (period: "7d" | "30d" = "7d") =>
-    request<AdminDataCollection>(`/admin/data-collection?period=${period}`),
-  abuseSignals: () => request<AdminAbuseSignal[]>("/admin/abuse-signals"),
-  integrations: () => request<AdminIntegrationsHealth>("/admin/integrations"),
-  userFlags: {
-    list: (userId: number) =>
-      request<Record<string, boolean>>(`/admin/users/${userId}/feature-flags`),
-    set: (userId: number, flag: string, enabled: boolean) =>
-      request<Record<string, boolean>>(`/admin/users/${userId}/feature-flags`, {
-        method: "POST",
-        body: JSON.stringify({ flag, enabled }),
-      }),
-  },
-  userLimits: {
-    get: (userId: number) =>
-      request<{ overrides: Record<string, number>; effective: Record<string, number> }>(
-        `/admin/users/${userId}/limits`,
-      ),
-    set: (userId: number, limits: Record<string, number>, notes?: string) =>
-      request<{ ok: boolean; effective: Record<string, number> }>(
-        `/admin/users/${userId}/limits`,
-        { method: "POST", body: JSON.stringify({ limits, notes }) },
-      ),
-  },
-  impersonate: (userId: number) =>
-    request<{ access_token: string; user_id: number; email: string; warning: string }>(
-      `/admin/users/${userId}/impersonate`,
-      { method: "POST" },
-    ),
-  stripe: {
-    info: (userId: number) => request<Record<string, unknown>>(`/admin/users/${userId}/stripe`),
-    cancel: (userId: number) =>
-      request<{ ok?: boolean; error?: string }>(`/admin/users/${userId}/stripe/cancel`, {
-        method: "POST",
-      }),
-  },
-};
 
 export interface AdminRole {
   user_id: number;
@@ -3954,6 +4076,7 @@ export interface AdminPartner {
   primary_color: string;
   secondary_color: string;
   custom_domain: string | null;
+  domain_verified?: number;
   billing_plan: string;
   billing_amount: number;
   billing_currency: string;
@@ -3995,6 +4118,16 @@ export interface AdminPartnerUpdate {
   billing_currency?: string;
   billing_interval?: string;
   active?: boolean;
+  domain_verified?: boolean;
+}
+
+export interface DomainVerifyResult {
+  domain: string;
+  verified: boolean;
+  cnames: string[];
+  expected_target: string;
+  app_host: string;
+  message: string;
 }
 
 export interface AdminTeamMember {
@@ -4048,6 +4181,57 @@ export interface AdminDataCollectionRecommendation {
   reason: string;
 }
 
+export interface AdminTopModel {
+  model: string;
+  generations: number;
+  unique_users: number;
+  credits_consumed: number;
+  cost_usd: number;
+  revenue_usd: number;
+  margin_pct: number;
+  avg_duration_sec: number;
+  pct_credits: number;
+}
+
+export interface AdminStyleUsage {
+  avatar_style: string;
+  seedance_style_id: string;
+  count: number;
+  pct: number;
+}
+
+export interface AdminFormatUsage {
+  format_id: string;
+  format_name: string;
+  source: string;
+  count: number;
+  pct: number;
+}
+
+export interface AdminFeatureActionEvent {
+  event_name: string;
+  count: number;
+  unique_sessions: number;
+}
+
+export interface AdminFeatureActionGroup {
+  feature: string;
+  total_count: number;
+  events: AdminFeatureActionEvent[];
+}
+
+export interface AdminGenerationBreakdown {
+  episodes_total: number;
+  episodes_by_studio: Record<string, number>;
+  episodes_by_kind: Record<string, number>;
+  pipeline_runs: number;
+  ugc_batch_jobs: number;
+  dubbing_jobs: number;
+  workflow_runs: number;
+  ad_creatives: number;
+  export_jobs: number;
+}
+
 export interface AdminDataCollection {
   period: "7d" | "30d";
   overview: {
@@ -4092,6 +4276,11 @@ export interface AdminDataCollection {
   };
   cohorts: AdminCohortStats;
   usage_by_model: AdminModelUsage[];
+  top_models: AdminTopModel[];
+  top_styles: AdminStyleUsage[];
+  top_formats: AdminFormatUsage[];
+  feature_actions: AdminFeatureActionGroup[];
+  generation_breakdown: AdminGenerationBreakdown;
 }
 
 export interface AdminAbuseSignal {
@@ -4133,7 +4322,18 @@ export interface PlanLimits {
 export interface PlanDef {
   label: string;
   price_monthly: number;
+  price_monthly_cents?: number;
+  price_annual_cents?: number;
   limits: PlanLimits;
+  included_credits?: number;
+}
+
+export interface CreditPackDef {
+  pack: string;
+  credits: number;
+  label: string;
+  price_usd: number | null;
+  product_id?: string;
 }
 
 export interface UsageCheck {
@@ -4158,6 +4358,7 @@ export interface BillingUsage {
   credits?: BillingCredits;
   has_free_access?: boolean;
   requires_paid_subscription?: boolean;
+  has_app_access?: boolean;
 }
 
 // ── Growth programs ──────────────────────────────────────────────
@@ -4242,135 +4443,8 @@ async function growthAdminRequest<T>(path: string, opts?: RequestInit): Promise<
   return res.json() as Promise<T>;
 }
 
-export const growth = {
-  referral: () => request<ReferralInfo>("/growth/referral"),
-  uploadScreenshot: async (file: File): Promise<{ screenshot_url: string }> => {
-    const fd = new FormData();
-    fd.append("screenshot", file);
-    const headers: Record<string, string> = {};
-    const token = getAccessToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${BASE}/growth/social-refund/screenshot`, {
-      method: "POST",
-      body: fd,
-      headers,
-      credentials: "include",
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error((err as { error?: string }).error || "Upload failed");
-    }
-    return res.json() as Promise<{ screenshot_url: string }>;
-  },
-  submitSocialRefund: async (data: {
-    platform: "instagram" | "tiktok";
-    post_url: string;
-    claimed_views: number;
-    promotes_infinite_ugc: boolean;
-    promotion_notes?: string;
-    screenshot_url?: string;
-    screenshot_file?: File;
-    billing_period?: string;
-  }) => {
-    if (data.screenshot_file) {
-      const fd = new FormData();
-      fd.append("platform", data.platform);
-      fd.append("post_url", data.post_url);
-      fd.append("claimed_views", String(data.claimed_views));
-      fd.append("promotes_infinite_ugc", data.promotes_infinite_ugc ? "1" : "0");
-      if (data.promotion_notes) fd.append("promotion_notes", data.promotion_notes);
-      if (data.billing_period) fd.append("billing_period", data.billing_period);
-      if (data.screenshot_url) fd.append("screenshot_url", data.screenshot_url);
-      fd.append("screenshot", data.screenshot_file);
-      const headers: Record<string, string> = {};
-      const token = getAccessToken();
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(`${BASE}/growth/social-refund/submit`, {
-        method: "POST",
-        body: fd,
-        headers,
-        credentials: "include",
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error((err as { error?: string }).error || "Submit failed");
-      }
-      return res.json() as Promise<SocialRefundSubmission>;
-    }
-    return request<SocialRefundSubmission>("/growth/social-refund/submit", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
-  },
-  mySocialRefunds: () =>
-    request<SocialRefundSubmission[]>("/growth/social-refund/mine"),
-  fetchScreenshotBlobUrl: async (screenshotPath: string): Promise<string> => {
-    const url = resolveApiPath(screenshotPath);
-    const headers: Record<string, string> = {};
-    const token = getAccessToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(url, { headers, credentials: "include" });
-    if (!res.ok) throw new Error("Could not load screenshot");
-    const blob = await res.blob();
-    return URL.createObjectURL(blob);
-  },
-};
 
-export const growthAdmin = {
-  login: async (password: string) => {
-    const res = await fetch(`${BASE}/admin/growth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error((err as { error?: string }).error || "Login failed");
-    }
-    const data = (await res.json()) as { token: string; expires_in: number };
-    setGrowthAdminToken(data.token);
-    return data;
-  },
-  logout: () => setGrowthAdminToken(null),
-  listSocialRefunds: () =>
-    growthAdminRequest<SocialRefundSubmission[]>("/admin/growth/social-refund"),
-  approveSocialRefund: (
-    id: number,
-    data: { admin_notes?: string; verified_views?: number },
-  ) =>
-    growthAdminRequest<SocialRefundSubmission>(
-      `/admin/growth/social-refund/${id}/approve`,
-      { method: "POST", body: JSON.stringify(data) },
-    ),
-  rejectSocialRefund: (id: number, admin_notes?: string) =>
-    growthAdminRequest<SocialRefundSubmission>(
-      `/admin/growth/social-refund/${id}/reject`,
-      { method: "POST", body: JSON.stringify({ admin_notes }) },
-    ),
-  fetchScreenshotBlobUrl: async (screenshotPath: string): Promise<string> => {
-    const url = resolveApiPath(screenshotPath);
-    const token = getGrowthAdminToken();
-    const res = await fetch(url, {
-      headers: token ? { "X-Growth-Admin-Token": token } : {},
-      credentials: "include",
-    });
-    if (!res.ok) throw new Error("Could not load screenshot");
-    const blob = await res.blob();
-    return URL.createObjectURL(blob);
-  },
-};
 
-export const billing = {
-  plans: () => request<Record<string, PlanDef>>("/billing/plans"),
-  usage: () => request<BillingUsage>("/billing/usage"),
-  checkout: (plan: string, consent: PolicyConsentPayload) =>
-    request<{ url: string }>("/billing/checkout", {
-      method: "POST",
-      body: JSON.stringify({ plan, consent }),
-    }),
-  portal: () =>
-    request<{ url: string }>("/billing/portal", { method: "POST" }),
-};
 
 // ── Music (genre → trending track + segment) ─────────────────────
 
@@ -4534,18 +4608,45 @@ export const musicApi = {
     title?: string;
     spotify_id?: string;
     youtube_url?: string;
+    expected_duration_s?: number;
   }) =>
     request<{
       ok: boolean;
       full_track_path?: string | null;
       path?: string;
+      youtube_url?: string | null;
+      video_title?: string | null;
       error?: string;
       duration_s?: number;
       cached?: boolean;
+      search_query?: string;
     }>("/music/resolve-full", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  /** Download a file from music_library/ (auth-aware). */
+  fetchLibraryBlob: async (relativePath: string): Promise<Blob> => {
+    const rel = relativePath.replace(/^music_library[/\\]/, "").replace(/^[/\\]+/, "");
+    if (!rel) throw new Error("Missing library path");
+    const sid =
+      typeof sessionStorage !== "undefined"
+        ? sessionStorage.getItem("ds_session_id") || ""
+        : "";
+    const token = getAccessToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (sid) headers["X-Session-Id"] = sid;
+    const res = await fetch(`${BASE}/music/library/${encodeURI(rel)}`, {
+      credentials: "include",
+      headers,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.message || err.error || res.statusText);
+    }
+    return res.blob();
+  },
 
   analyzeVolume: (video_path: string) =>
     request<MusicVolumeAnalysis>("/music/analyze-volume", {
@@ -4607,9 +4708,6 @@ export interface TikTokDownloadResponse {
   error?: string;
 }
 
-export const legalApi = {
-  config: () => request<LegalConfig>("/legal/config"),
-};
 
 // ── Password Reset ───────────────────────────────────────────────
 

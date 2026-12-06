@@ -9,6 +9,7 @@ import {
   Target,
   BarChart3,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   creatives,
   clients,
@@ -16,16 +17,22 @@ import {
   type CreativePerformance,
   type ClientWorkspace,
 } from "@/lib/api";
-import { Card, SectionHeader, toast } from "@/components/ui";
+import { Card, SectionHeader, Skeleton, EmptyState, toast } from "@/components/ui";
+import { MarkWinningButton } from "@/components/MarkWinningButton";
+import { SpinVariantsModal } from "@/components/SpinVariantsModal";
+import { winningAds, type WinningAd } from "@/lib/api";
+import { useClientContext } from "@/hooks/useClientContext";
+import { BrandFilterSelect } from "@/components/BrandSelect";
 
 interface CreativeWithPerf extends AdCreative {
   perf: CreativePerformance | null;
 }
 
 export default function PerformancePage() {
+  const { clientId: globalClientId, clientList } = useClientContext();
   const [items, setItems] = useState<CreativeWithPerf[]>([]);
-  const [clientList, setClientList] = useState<ClientWorkspace[]>([]);
   const [filterClient, setFilterClient] = useState<number | undefined>();
+  const activeFilter = globalClientId ?? filterClient;
   const [editingPerf, setEditingPerf] = useState<number | null>(null);
   const [perfForm, setPerfForm] = useState({
     impressions: 0,
@@ -34,22 +41,31 @@ export default function PerformancePage() {
     conversions: 0,
     roas: 0,
   });
+  const [spinTarget, setSpinTarget] = useState<WinningAd | null>(null);
+
+  async function openSpin(winningAdId: number) {
+    try {
+      const w = await winningAds.get(winningAdId);
+      setSpinTarget(w);
+    } catch {
+      toast({ title: "Could not load winning ad", tone: "rose" });
+    }
+  }
 
   const load = useCallback(async () => {
-    const [cList, cl] = await Promise.all([
-      creatives.list(filterClient),
-      clients.list(),
-    ]);
-    setClientList(cl);
-
-    const withPerf: CreativeWithPerf[] = await Promise.all(
-      cList.map(async (c) => {
-        const perfs = await creatives.getPerformance(c.id);
-        return { ...c, perf: perfs.length > 0 ? perfs[0] : null };
-      }),
-    );
-    setItems(withPerf);
-  }, [filterClient]);
+    try {
+      const cList = await creatives.list(activeFilter);
+      const withPerf: CreativeWithPerf[] = await Promise.all(
+        cList.map(async (c) => {
+          const perfs = await creatives.getPerformance(c.id);
+          return { ...c, perf: perfs.length > 0 ? perfs[0] : null };
+        }),
+      );
+      setItems(withPerf);
+    } catch (e) {
+      toast({ title: "Failed to load performance data", description: e instanceof Error ? e.message : "", tone: "rose" });
+    }
+  }, [activeFilter]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -82,28 +98,24 @@ export default function PerformancePage() {
 
   return (
     <div className="px-6 py-6 max-w-[1200px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Creative Performance
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
             Track ad performance — link creatives to real ROAS, CPA, CTR
           </p>
         </div>
-        <select
-          className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[13px]"
-          value={filterClient ?? ""}
-          onChange={(e) =>
-            setFilterClient(e.target.value ? Number(e.target.value) : undefined)
-          }
-        >
-          <option value="">All clients</option>
-          {clientList.map((c) => (
-            <option key={c.id} value={c.id}>{c.name}</option>
-          ))}
-        </select>
+        <BrandFilterSelect
+          value={globalClientId ?? filterClient}
+          onChange={setFilterClient}
+          brands={clientList}
+          disabled={globalClientId !== undefined}
+        />
       </div>
+      </BlurFade>
 
       {/* KPI cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
@@ -140,6 +152,15 @@ export default function PerformancePage() {
       </div>
 
       {/* Creative performance table */}
+      {items.length === 0 ? (
+        <Card className="p-0">
+          <EmptyState
+            icon={<BarChart3 className="h-6 w-6" />}
+            title="No performance data yet"
+            description="Create ad creatives first, then come back to track their performance."
+          />
+        </Card>
+      ) : (
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-[12px]">
@@ -181,10 +202,10 @@ export default function PerformancePage() {
                 return (
                   <tr
                     key={item.id}
-                    className="border-b border-white/[0.02] hover:bg-white/[0.02] transition"
+                    className="border-b border-white/[0.02] hover:bg-zinc-50 transition"
                   >
                     <td className="px-4 py-3">
-                      <div className="font-medium text-zinc-200">{item.name}</div>
+                      <div className="font-medium text-zinc-800">{item.name}</div>
                       <div className="text-[10px] text-zinc-500">
                         {item.status} &middot; {item.caption_style}
                       </div>
@@ -195,7 +216,7 @@ export default function PerformancePage() {
                         <td className="px-2 py-2">
                           <input
                             type="number"
-                            className="w-20 px-2 py-1 rounded bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[11px] text-right"
+                            className="w-20 px-2 py-1 rounded bg-zinc-100 border border-zinc-200 text-zinc-900 text-[11px] text-right"
                             value={perfForm.impressions}
                             onChange={(e) =>
                               setPerfForm({ ...perfForm, impressions: Number(e.target.value) })
@@ -205,7 +226,7 @@ export default function PerformancePage() {
                         <td className="px-2 py-2">
                           <input
                             type="number"
-                            className="w-16 px-2 py-1 rounded bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[11px] text-right"
+                            className="w-16 px-2 py-1 rounded bg-zinc-100 border border-zinc-200 text-zinc-900 text-[11px] text-right"
                             value={perfForm.clicks}
                             onChange={(e) =>
                               setPerfForm({ ...perfForm, clicks: Number(e.target.value) })
@@ -217,7 +238,7 @@ export default function PerformancePage() {
                           <input
                             type="number"
                             step="0.01"
-                            className="w-20 px-2 py-1 rounded bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[11px] text-right"
+                            className="w-20 px-2 py-1 rounded bg-zinc-100 border border-zinc-200 text-zinc-900 text-[11px] text-right"
                             value={perfForm.spend}
                             onChange={(e) =>
                               setPerfForm({ ...perfForm, spend: Number(e.target.value) })
@@ -229,7 +250,7 @@ export default function PerformancePage() {
                           <input
                             type="number"
                             step="0.01"
-                            className="w-16 px-2 py-1 rounded bg-white/[0.04] border border-white/[0.06] text-zinc-100 text-[11px] text-right"
+                            className="w-16 px-2 py-1 rounded bg-zinc-100 border border-zinc-200 text-zinc-900 text-[11px] text-right"
                             value={perfForm.roas}
                             onChange={(e) =>
                               setPerfForm({ ...perfForm, roas: Number(e.target.value) })
@@ -247,19 +268,19 @@ export default function PerformancePage() {
                       </>
                     ) : (
                       <>
-                        <td className="px-3 py-3 text-right text-zinc-300">
+                        <td className="px-3 py-3 text-right text-zinc-700">
                           {p?.impressions?.toLocaleString() ?? "—"}
                         </td>
-                        <td className="px-3 py-3 text-right text-zinc-300">
+                        <td className="px-3 py-3 text-right text-zinc-700">
                           {p?.clicks?.toLocaleString() ?? "—"}
                         </td>
-                        <td className="px-3 py-3 text-right text-zinc-300">
+                        <td className="px-3 py-3 text-right text-zinc-700">
                           {p ? `${p.ctr.toFixed(2)}%` : "—"}
                         </td>
-                        <td className="px-3 py-3 text-right text-zinc-300">
+                        <td className="px-3 py-3 text-right text-zinc-700">
                           {p ? `$${p.spend.toFixed(2)}` : "—"}
                         </td>
-                        <td className="px-3 py-3 text-right text-zinc-300">
+                        <td className="px-3 py-3 text-right text-zinc-700">
                           {p ? `$${p.cpa.toFixed(2)}` : "—"}
                         </td>
                         <td className="px-3 py-3 text-right">
@@ -276,21 +297,35 @@ export default function PerformancePage() {
                           </span>
                         </td>
                         <td className="px-3 py-3 text-center">
-                          <button
-                            onClick={() => {
-                              setEditingPerf(item.id);
-                              setPerfForm({
-                                impressions: p?.impressions ?? 0,
-                                clicks: p?.clicks ?? 0,
-                                spend: p?.spend ?? 0,
-                                conversions: p?.conversions ?? 0,
-                                roas: p?.roas ?? 0,
-                              });
-                            }}
-                            className="text-[10px] text-violet-400 hover:text-violet-300 font-semibold"
-                          >
-                            Edit
-                          </button>
+                          <div className="flex flex-col items-center gap-1">
+                            <button
+                              onClick={() => {
+                                setEditingPerf(item.id);
+                                setPerfForm({
+                                  impressions: p?.impressions ?? 0,
+                                  clicks: p?.clicks ?? 0,
+                                  spend: p?.spend ?? 0,
+                                  conversions: p?.conversions ?? 0,
+                                  roas: p?.roas ?? 0,
+                                });
+                              }}
+                              className="text-[10px] text-[#1e40af] hover:text-zinc-700 font-semibold"
+                            >
+                              Edit
+                            </button>
+                            <MarkWinningButton
+                              sourceType="creative"
+                              creativeId={item.id}
+                              sourceId={item.id}
+                              title={item.name}
+                              hook={item.hook_text ?? undefined}
+                              script={item.script ?? undefined}
+                              clientId={item.client_id ?? undefined}
+                              performance={p ? { ...p } : undefined}
+                              size="xs"
+                              onSpinRequest={openSpin}
+                            />
+                          </div>
                         </td>
                       </>
                     )}
@@ -308,6 +343,14 @@ export default function PerformancePage() {
           </table>
         </div>
       </Card>
+      )}
+
+      <SpinVariantsModal
+        winning={spinTarget}
+        open={!!spinTarget}
+        onClose={() => setSpinTarget(null)}
+        onComplete={load}
+      />
     </div>
   );
 }
@@ -329,7 +372,7 @@ function KPICard({
           {label}
         </span>
       </div>
-      <p className="text-lg font-bold text-zinc-100">{value}</p>
+      <p className="text-lg font-bold text-zinc-900">{value}</p>
     </Card>
   );
 }

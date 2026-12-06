@@ -1,5 +1,5 @@
 /** Pipeline node components — ComfyUI-style processing step nodes. */
-import { memo, useCallback } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import {
   FileText,
@@ -7,6 +7,7 @@ import {
   Mic2,
   Wand2,
   User,
+  Users,
   Video,
   Volume2,
   Subtitles,
@@ -20,6 +21,9 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Upload,
+  AudioLines,
+  RotateCw,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -30,6 +34,9 @@ import {
   type PortDef,
   type PortType,
 } from "@/lib/pipeline";
+import { apiMediaUrl, avatarImageUrl, avatars } from "@/lib/api";
+import { PipelineActorPicker, type ActorPickParams } from "@/components/pipeline/PipelineActorPicker";
+import { Button, toast } from "@/components/ui";
 import { cn } from "@/lib/cn";
 
 // ── Icon map ──────────────────────────────────────────────────
@@ -38,6 +45,7 @@ const ICON_MAP: Record<PipelineNodeKind, LucideIcon> = {
   text_input: FileText,
   image_upload: ImageIcon,
   audio_upload: Mic2,
+  actor_pick: Users,
   script_gen: Wand2,
   character_ref: User,
   image_gen: ImageIcon,
@@ -47,6 +55,7 @@ const ICON_MAP: Record<PipelineNodeKind, LucideIcon> = {
   music: Music,
   lut_filter: Palette,
   scene_splitter: SplitSquareHorizontal,
+  lip_sync: AudioLines,
   assembly: Layers,
   export: Download,
 };
@@ -121,12 +130,14 @@ function PipelineNodeShell({
   kind,
   selected,
   execStatus = "idle",
+  validationError,
   children,
 }: {
   nodeId: string;
   kind: PipelineNodeKind;
   selected: boolean;
   execStatus?: NodeExecStatus;
+  validationError?: string;
   children?: React.ReactNode;
 }) {
   const meta = NODE_REGISTRY[kind];
@@ -149,9 +160,11 @@ function PipelineNodeShell({
         "bg-zinc-900/95 backdrop-blur-sm border",
         selected
           ? "border-violet-500/60 shadow-[0_0_20px_rgba(139,92,246,0.15)]"
-          : "border-white/[0.08] shadow-lg shadow-black/30",
+          : validationError
+            ? "border-red-500/70 shadow-[0_0_12px_rgba(239,68,68,0.2)]"
+            : "border-zinc-700 shadow-lg shadow-black/30",
       )}
-      style={{ minWidth: 220 }}
+      style={{ minWidth: 240 }}
     >
       {/* Execution status ring */}
       {execStatus === "running" && (
@@ -184,6 +197,18 @@ function PipelineNodeShell({
         <span className="text-[10px] uppercase tracking-wider font-bold flex-1">
           {meta.label}
         </span>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            window.dispatchEvent(
+              new CustomEvent("pipeline-node-rerun", { detail: { id: nodeId } }),
+            );
+          }}
+          className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:bg-white/20 transition nodrag"
+          title="Re-run from here"
+        >
+          <RotateCw className="h-2.5 w-2.5" />
+        </button>
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -222,6 +247,9 @@ function PipelineNodeShell({
 
         {/* Node-specific content */}
         <div className="px-3 py-2 nodrag">
+          {validationError && (
+            <p className="text-[9px] text-red-400 mb-1.5 leading-snug">{validationError}</p>
+          )}
           {children}
         </div>
       </div>
@@ -273,6 +301,67 @@ function emitUpdate(id: string, params: Record<string, unknown>) {
   );
 }
 
+// ── Media preview (ComfyUI-style inline thumbnails) ─────────
+
+export type NodeMediaPreviewData = { type: "image" | "video"; url: string };
+
+function resolveMediaSrc(url: string): string {
+  if (!url) return url;
+  if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+  if (url.includes("/api/avatars") || url.includes("avatars/img")) {
+    return avatarImageUrl(url);
+  }
+  return apiMediaUrl(url);
+}
+
+function getNodeMediaPreview(data: PipelineNodeData): NodeMediaPreviewData | null {
+  const out = data._outputPreview as NodeMediaPreviewData | undefined;
+  if (out?.url) return out;
+  const p = data.params;
+  const previewUrl = (p.preview_url as string) || "";
+  if (previewUrl) return { type: "image", url: previewUrl };
+  const url = (p.url as string) || "";
+  if (url && (data.kind === "image_upload" || data.kind === "actor_pick")) {
+    return { type: "image", url };
+  }
+  return null;
+}
+
+function NodeMediaPreview({
+  preview,
+  className,
+}: {
+  preview: NodeMediaPreviewData | null;
+  className?: string;
+}) {
+  if (!preview?.url) return null;
+  const src = resolveMediaSrc(preview.url);
+  return (
+    <div
+      className={cn(
+        "mt-2 rounded-md overflow-hidden bg-black/50 ring-1 ring-white/10",
+        className,
+      )}
+    >
+      {preview.type === "video" ? (
+        <video
+          src={src}
+          controls
+          muted
+          playsInline
+          className="w-full max-h-40 object-cover bg-black"
+        />
+      ) : (
+        <img
+          src={src}
+          alt=""
+          className="w-full max-h-40 object-cover"
+        />
+      )}
+    </div>
+  );
+}
+
 // ── Text Input node ───────────────────────────────────────────
 
 const TextInputNode = memo(function TextInputNode({
@@ -281,12 +370,12 @@ const TextInputNode = memo(function TextInputNode({
   selected,
 }: NodeProps<Node<PipelineNodeData>>) {
   return (
-    <PipelineNodeShell nodeId={id} kind="text_input" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="text_input" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <textarea
         value={(data.params.value as string) || ""}
         onChange={(e) => emitUpdate(id, { ...data.params, value: e.target.value })}
         rows={3}
-        className="w-full bg-white/[0.04] text-[11px] text-zinc-200 rounded px-2 py-1.5 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40 resize-none leading-snug placeholder-zinc-600"
+        className="w-full bg-zinc-100 text-[11px] text-zinc-800 rounded px-2 py-1.5 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10 resize-none leading-snug placeholder-zinc-600"
         placeholder="Enter text..."
       />
     </PipelineNodeShell>
@@ -300,15 +389,105 @@ const ImageUploadNode = memo(function ImageUploadNode({
   data,
   selected,
 }: NodeProps<Node<PipelineNodeData>>) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const preview = getNodeMediaPreview(data);
+
+  async function handleFileUpload(files: FileList | null) {
+    if (!files?.length) return;
+    const file = Array.from(files).find((f) => f.type.startsWith("image/"));
+    if (!file) {
+      toast({ title: "Choose an image (PNG, JPG, or WebP)", tone: "amber" });
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await avatars.uploadPhotos([file]);
+      const first = res.avatars[0];
+      if (first) {
+        emitUpdate(id, {
+          ...data.params,
+          url: first.url,
+          server_path: `data/avatars/${first.filename}`,
+          preview_url: avatarImageUrl(first.url),
+        });
+        toast({ title: "Image uploaded", tone: "emerald" });
+      }
+    } catch (e) {
+      toast({
+        title: "Upload failed",
+        description: e instanceof Error ? e.message : String(e),
+        tone: "rose",
+      });
+    } finally {
+      setUploading(false);
+    }
+  }
+
   return (
-    <PipelineNodeShell nodeId={id} kind="image_upload" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="image_upload" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <input
-        type="text"
-        value={(data.params.url as string) || ""}
-        onChange={(e) => emitUpdate(id, { ...data.params, url: e.target.value })}
-        className="w-full bg-white/[0.04] text-[11px] text-zinc-200 rounded px-2 py-1.5 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40 placeholder-zinc-600"
-        placeholder="Image URL or drag & drop..."
+        ref={fileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          void handleFileUpload(e.target.files);
+          e.target.value = "";
+        }}
       />
+      <div className="space-y-1.5">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={uploading}
+          className="w-full h-7 text-[10px]"
+          onClick={() => fileRef.current?.click()}
+        >
+          {uploading ? (
+            <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+          ) : (
+            <Upload className="h-3 w-3 mr-1" />
+          )}
+          Upload image
+        </Button>
+        <input
+          type="text"
+          value={(data.params.url as string) || ""}
+          onChange={(e) =>
+            emitUpdate(id, {
+              ...data.params,
+              url: e.target.value,
+              preview_url: e.target.value ? e.target.value : "",
+            })
+          }
+          className="w-full bg-zinc-800/80 text-[11px] text-zinc-200 rounded px-2 py-1.5 ring-1 ring-inset ring-white/10 focus:outline-none focus:ring-violet-500/40 placeholder-zinc-500"
+          placeholder="Or paste image URL..."
+        />
+      </div>
+      <NodeMediaPreview preview={preview} />
+    </PipelineNodeShell>
+  );
+});
+
+// ── Actor / Face pick node ────────────────────────────────────
+
+const ActorPickNode = memo(function ActorPickNode({
+  id,
+  data,
+  selected,
+}: NodeProps<Node<PipelineNodeData>>) {
+  const preview = getNodeMediaPreview(data);
+  const params = data.params as ActorPickParams;
+
+  return (
+    <PipelineNodeShell nodeId={id} kind="actor_pick" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
+      <PipelineActorPicker
+        params={params}
+        onChange={(next) => emitUpdate(id, next)}
+      />
+      <NodeMediaPreview preview={preview} />
     </PipelineNodeShell>
   );
 });
@@ -321,12 +500,12 @@ const AudioUploadNode = memo(function AudioUploadNode({
   selected,
 }: NodeProps<Node<PipelineNodeData>>) {
   return (
-    <PipelineNodeShell nodeId={id} kind="audio_upload" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="audio_upload" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <input
         type="text"
         value={(data.params.url as string) || ""}
         onChange={(e) => emitUpdate(id, { ...data.params, url: e.target.value })}
-        className="w-full bg-white/[0.04] text-[11px] text-zinc-200 rounded px-2 py-1.5 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40 placeholder-zinc-600"
+        className="w-full bg-zinc-100 text-[11px] text-zinc-800 rounded px-2 py-1.5 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10 placeholder-zinc-600"
         placeholder="Audio URL or drag & drop..."
       />
     </PipelineNodeShell>
@@ -342,7 +521,7 @@ const ScriptGenNode = memo(function ScriptGenNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="script_gen" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="script_gen" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Studio"
@@ -384,7 +563,7 @@ const CharacterRefNode = memo(function CharacterRefNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="character_ref" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="character_ref" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Model"
@@ -408,6 +587,7 @@ const CharacterRefNode = memo(function CharacterRefNode({
           onChange={(v) => emitUpdate(id, { ...p, style: v })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -421,11 +601,11 @@ const ImageGenNode = memo(function ImageGenNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="image_gen" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="image_gen" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Model"
-          value={(p.model as string) || "flux_kontext"}
+          value={(p.model as string) || "gpt_image_2"}
           options={[
             { value: "flux_kontext", label: "Flux Kontext" },
             { value: "nano_banana_pro", label: "Nano Banana Pro" },
@@ -453,6 +633,7 @@ const ImageGenNode = memo(function ImageGenNode({
           onChange={(v) => emitUpdate(id, { ...p, batch_per_scene: v })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -466,7 +647,7 @@ const VideoGenNode = memo(function VideoGenNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="video_gen" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="video_gen" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Model"
@@ -501,6 +682,7 @@ const VideoGenNode = memo(function VideoGenNode({
           onChange={(v) => emitUpdate(id, { ...p, resolution: v })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -514,7 +696,7 @@ const TTSNode = memo(function TTSNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="tts" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="tts" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Provider"
@@ -553,7 +735,7 @@ const CaptionGenNode = memo(function CaptionGenNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="caption_gen" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="caption_gen" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Style"
@@ -586,7 +768,7 @@ const MusicNode = memo(function MusicNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="music" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="music" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSlider
           label="Volume (dB)"
@@ -619,7 +801,7 @@ const LUTFilterNode = memo(function LUTFilterNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="lut_filter" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="lut_filter" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="LUT"
@@ -634,6 +816,38 @@ const LUTFilterNode = memo(function LUTFilterNode({
           onChange={(v) => emitUpdate(id, { ...p, lut: v })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
+    </PipelineNodeShell>
+  );
+});
+
+// ── Lip Sync / Synchronizer node ──────────────────────────────
+
+const LipSyncNode = memo(function LipSyncNode({
+  id,
+  data,
+  selected,
+}: NodeProps<Node<PipelineNodeData>>) {
+  const p = data.params;
+  return (
+    <PipelineNodeShell nodeId={id} kind="lip_sync" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
+      <div className="space-y-1.5">
+        <ParamSelect
+          label="Provider"
+          value={(p.provider as string) || "kling"}
+          options={[{ value: "kling", label: "Kling Lip Sync" }]}
+          onChange={(v) => emitUpdate(id, { ...p, provider: v })}
+        />
+        <ParamToggle
+          label="Pass through if no audio"
+          value={(p.passthrough_without_audio as boolean) ?? true}
+          onChange={(v) => emitUpdate(id, { ...p, passthrough_without_audio: v })}
+        />
+        <p className="text-[9px] text-zinc-500 italic">
+          Speaker: lip-synchronized and voice-matched
+        </p>
+      </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -646,7 +860,7 @@ const SceneSplitterNode = memo(function SceneSplitterNode({
   selected,
 }: NodeProps<Node<PipelineNodeData>>) {
   return (
-    <PipelineNodeShell nodeId={id} kind="scene_splitter" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="scene_splitter" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="text-[10px] text-zinc-500 italic">
         Splits scene list into per-scene prompts
       </div>
@@ -663,7 +877,7 @@ const AssemblyNode = memo(function AssemblyNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="assembly" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="assembly" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Resolution"
@@ -686,6 +900,7 @@ const AssemblyNode = memo(function AssemblyNode({
           onChange={(v) => emitUpdate(id, { ...p, fps: Number(v) })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -699,7 +914,7 @@ const ExportNode = memo(function ExportNode({
 }: NodeProps<Node<PipelineNodeData>>) {
   const p = data.params;
   return (
-    <PipelineNodeShell nodeId={id} kind="export" selected={selected ?? false} execStatus={getExecStatus(data)}>
+    <PipelineNodeShell nodeId={id} kind="export" selected={selected ?? false} execStatus={getExecStatus(data)} validationError={data._validationError as string | undefined}>
       <div className="space-y-1.5">
         <ParamSelect
           label="Format"
@@ -723,6 +938,7 @@ const ExportNode = memo(function ExportNode({
           onChange={(v) => emitUpdate(id, { ...p, quality: v })}
         />
       </div>
+      <NodeMediaPreview preview={getNodeMediaPreview(data)} />
     </PipelineNodeShell>
   );
 });
@@ -748,7 +964,7 @@ function ParamSelect({
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-0.5 w-full bg-white/[0.04] text-[10.5px] text-zinc-200 rounded px-1.5 py-1 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40"
+        className="mt-0.5 w-full bg-zinc-100 text-[10.5px] text-zinc-800 rounded px-1.5 py-1 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -807,7 +1023,7 @@ function ParamToggle({
 }) {
   return (
     <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-      <span className="text-[10px] text-zinc-300">{label}</span>
+      <span className="text-[10px] text-zinc-700">{label}</span>
       <input
         type="checkbox"
         checked={value}
@@ -838,7 +1054,7 @@ function ParamInput({
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-0.5 w-full bg-white/[0.04] text-[10.5px] text-zinc-200 rounded px-1.5 py-1 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40 placeholder-zinc-600"
+        className="mt-0.5 w-full bg-zinc-100 text-[10.5px] text-zinc-800 rounded px-1.5 py-1 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10 placeholder-zinc-600"
         placeholder={placeholder}
       />
     </div>
@@ -851,6 +1067,7 @@ export const pipelineNodeTypes: Record<string, React.ComponentType<NodeProps<Nod
   text_input: TextInputNode,
   image_upload: ImageUploadNode,
   audio_upload: AudioUploadNode,
+  actor_pick: ActorPickNode,
   script_gen: ScriptGenNode,
   character_ref: CharacterRefNode,
   image_gen: ImageGenNode,
@@ -859,6 +1076,7 @@ export const pipelineNodeTypes: Record<string, React.ComponentType<NodeProps<Nod
   caption_gen: CaptionGenNode,
   music: MusicNode,
   lut_filter: LUTFilterNode,
+  lip_sync: LipSyncNode,
   scene_splitter: SceneSplitterNode,
   assembly: AssemblyNode,
   export: ExportNode,

@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Activity, Clock, Eye, Users, Zap, MousePointerClick, Layers,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   analytics,
   type AnalyticsOverview,
@@ -88,9 +89,10 @@ export default function AnalyticsPage() {
   return (
     <div className="px-6 py-6 max-w-[1400px] mx-auto space-y-6">
       {/* Header */}
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Analytics
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -98,7 +100,7 @@ export default function AnalyticsPage() {
           </p>
         </div>
         <select
-          className="px-3 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] text-zinc-200 text-[13px]"
+          className="px-3 py-2 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-800 text-[13px]"
           value={days}
           onChange={(e) => setDays(Number(e.target.value))}
         >
@@ -107,20 +109,21 @@ export default function AnalyticsPage() {
           ))}
         </select>
       </div>
+      </BlurFade>
 
       {/* KPI cards */}
       {overview && <KpiRow overview={overview} />}
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-white/[0.06] pb-px">
+      <div className="flex gap-1 border-b border-zinc-200 pb-px">
         {(["overview", "pages", "features", "sessions", "events"] as Tab[]).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
             className={`px-4 py-2 text-[12px] font-medium rounded-t-lg transition ${
               tab === t
-                ? "bg-white/[0.06] text-zinc-100 border border-white/[0.08] border-b-0"
-                : "text-zinc-500 hover:text-zinc-300"
+                ? "bg-zinc-100 text-zinc-900 border border-zinc-200 border-b-0"
+                : "text-zinc-500 hover:text-zinc-700"
             }`}
           >
             {t.charAt(0).toUpperCase() + t.slice(1)}
@@ -130,7 +133,7 @@ export default function AnalyticsPage() {
 
       {loading && (
         <div className="flex justify-center py-20">
-          <Activity className="h-5 w-5 text-violet-400 animate-spin" />
+          <Activity className="h-5 w-5 text-[#1e40af] animate-spin" />
         </div>
       )}
 
@@ -163,7 +166,7 @@ export default function AnalyticsPage() {
 
 function KpiRow({ overview }: { overview: AnalyticsOverview }) {
   const kpis = [
-    { label: "Total Events", value: fmtNum(overview.total_events), icon: Zap, color: "text-violet-400" },
+    { label: "Total Events", value: fmtNum(overview.total_events), icon: Zap, color: "text-[#1e40af]" },
     { label: "Unique Sessions", value: fmtNum(overview.unique_sessions), icon: Users, color: "text-blue-400" },
     { label: "Page Views", value: fmtNum(overview.page_views), icon: Eye, color: "text-emerald-400" },
     { label: "Actions", value: fmtNum(overview.actions), icon: MousePointerClick, color: "text-amber-400" },
@@ -180,7 +183,7 @@ function KpiRow({ overview }: { overview: AnalyticsOverview }) {
               {k.label}
             </span>
           </div>
-          <div className="text-xl font-bold text-zinc-100">{k.value}</div>
+          <div className="text-xl font-bold text-zinc-900">{k.value}</div>
         </Card>
       ))}
     </div>
@@ -212,13 +215,13 @@ function DailyChart({ data }: { data: AnalyticsDayRow[] }) {
                   key={i}
                   className="flex-1 flex flex-col items-center gap-[1px] group relative"
                 >
-                  <div className="absolute -top-14 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition bg-zinc-800 border border-white/[0.08] rounded-lg px-2 py-1 text-[10px] text-zinc-200 whitespace-nowrap z-10 pointer-events-none">
+                  <div className="absolute -top-14 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition bg-zinc-800 border border-zinc-200 rounded-lg px-2 py-1 text-[10px] text-zinc-800 whitespace-nowrap z-10 pointer-events-none">
                     <div className="font-semibold">{d.day}</div>
                     <div>{d.events} events · {d.sessions} sessions</div>
                     <div>{d.views} views · {d.actions} actions</div>
                   </div>
                   <div
-                    className="w-full rounded-t bg-violet-500/60 transition-all group-hover:bg-violet-400/80"
+                    className="w-full rounded-t bg-zinc-900/60 transition-all group-hover:bg-violet-400/80"
                     style={{ height: `${eventH}%`, minHeight: d.events > 0 ? 2 : 0 }}
                   />
                   <div
@@ -235,7 +238,7 @@ function DailyChart({ data }: { data: AnalyticsDayRow[] }) {
           </div>
           <div className="flex items-center gap-4 mt-3 text-[10px] text-zinc-500">
             <span className="flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded bg-violet-500/60" /> Events
+              <span className="w-2.5 h-2.5 rounded bg-zinc-900/60" /> Events
             </span>
             <span className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded bg-blue-500/40" /> Sessions
@@ -323,7 +326,7 @@ function TopActionsTable({ data }: { data: AnalyticsActionRow[] }) {
           {top.map((a, i) => (
             <div
               key={i}
-              className="flex items-center gap-3 px-3 py-2 rounded-lg bg-white/[0.02] text-[11px]"
+              className="flex items-center gap-3 px-3 py-2 rounded-lg bg-zinc-50 text-[11px]"
             >
               <span className="text-zinc-600 w-5 text-right">{i + 1}</span>
               <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase ${
@@ -333,7 +336,7 @@ function TopActionsTable({ data }: { data: AnalyticsActionRow[] }) {
               }`}>
                 {a.event_type}
               </span>
-              <span className="flex-1 text-zinc-200 truncate font-mono">
+              <span className="flex-1 text-zinc-800 truncate font-mono">
                 {a.event_name}
               </span>
               <span className="text-zinc-400 font-semibold">{fmtNum(a.count)}</span>
@@ -370,11 +373,11 @@ function PagesTable({ data }: { data: AnalyticsPageRow[] }) {
             <span className="w-[200px]" />
           </div>
           {data.map((p) => (
-            <div key={p.page} className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-white/[0.02]">
-              <span className="flex-1 text-[12px] text-zinc-200 font-mono truncate">
+            <div key={p.page} className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-zinc-50">
+              <span className="flex-1 text-[12px] text-zinc-800 font-mono truncate">
                 {p.page || "/"}
               </span>
-              <span className="w-20 text-right text-[12px] text-zinc-300 font-semibold">
+              <span className="w-20 text-right text-[12px] text-zinc-700 font-semibold">
                 {fmtNum(p.views)}
               </span>
               <span className="w-20 text-right text-[12px] text-zinc-400">
@@ -384,7 +387,7 @@ function PagesTable({ data }: { data: AnalyticsPageRow[] }) {
                 {fmtDuration(p.avg_duration_ms)}
               </span>
               <div className="w-[200px]">
-                <div className="h-2 bg-white/[0.04] rounded-full overflow-hidden">
+                <div className="h-2 bg-zinc-100 rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-violet-500 to-purple-500"
                     style={{ width: `${(p.views / maxViews) * 100}%` }}
@@ -421,21 +424,21 @@ function FeaturesTable({ data }: { data: AnalyticsFeatureRow[] }) {
             <span className="w-[180px]" />
           </div>
           {data.map((f, i) => (
-            <div key={i} className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-white/[0.02]">
-              <span className="flex-1 text-[12px] text-zinc-200 font-medium capitalize">
+            <div key={i} className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-zinc-50">
+              <span className="flex-1 text-[12px] text-zinc-800 font-medium capitalize">
                 {f.feature.replace(/[-_]/g, " ")}
               </span>
               <span className="flex-1 text-[11px] text-zinc-400 font-mono truncate">
                 {f.event_name}
               </span>
-              <span className="w-20 text-right text-[12px] text-zinc-300 font-semibold">
+              <span className="w-20 text-right text-[12px] text-zinc-700 font-semibold">
                 {fmtNum(f.count)}
               </span>
               <span className="w-20 text-right text-[12px] text-zinc-500">
                 {fmtNum(f.unique_sessions)}
               </span>
               <div className="w-[180px]">
-                <div className="h-2 bg-white/[0.04] rounded-full overflow-hidden">
+                <div className="h-2 bg-zinc-100 rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500"
                     style={{ width: `${(f.count / maxCount) * 100}%` }}
@@ -476,8 +479,8 @@ function SessionsPanel({
                 onClick={() => onSelect(s.session_id)}
                 className={`w-full text-left px-3 py-2.5 rounded-lg text-[11px] transition ${
                   selected === s.session_id
-                    ? "bg-violet-500/15 ring-1 ring-violet-500/40 text-zinc-100"
-                    : "bg-white/[0.02] text-zinc-400 hover:bg-white/[0.04]"
+                    ? "bg-zinc-100 ring-1 ring-zinc-400 text-zinc-900"
+                    : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -510,7 +513,7 @@ function SessionsPanel({
               description={`Events for ${selected.slice(0, 20)}…`}
             />
             <div className="mt-3 relative">
-              <div className="absolute left-[18px] top-0 bottom-0 w-px bg-white/[0.06]" />
+              <div className="absolute left-[18px] top-0 bottom-0 w-px bg-zinc-100" />
               <div className="space-y-0">
                 {timeline.map((e) => (
                   <div key={e.id} className="flex items-start gap-3 py-2 relative">
@@ -528,7 +531,7 @@ function SessionsPanel({
                         }`}>
                           {e.event_type}
                         </span>
-                        <span className="text-[11px] text-zinc-200 font-mono truncate">
+                        <span className="text-[11px] text-zinc-800 font-mono truncate">
                           {e.event_name}
                         </span>
                       </div>
@@ -582,7 +585,7 @@ function EventsTable({ events }: { events: AnalyticsEvent[] }) {
             <span className="w-32 text-right">Time</span>
           </div>
           {events.map((e) => (
-            <div key={e.id} className="flex items-center gap-2 px-3 py-1.5 rounded bg-white/[0.01] text-[10px] hover:bg-white/[0.03] transition">
+            <div key={e.id} className="flex items-center gap-2 px-3 py-1.5 rounded bg-white/[0.01] text-[10px] hover:bg-zinc-50 transition">
               <span className="w-12 text-zinc-600 font-mono">{e.id}</span>
               <span className={`w-16 px-1 py-0.5 rounded text-[8px] font-semibold uppercase text-center ${
                 e.event_type === "page_view" ? "bg-emerald-500/15 text-emerald-300"
@@ -591,7 +594,7 @@ function EventsTable({ events }: { events: AnalyticsEvent[] }) {
               }`}>
                 {e.event_type}
               </span>
-              <span className="flex-1 text-zinc-300 font-mono truncate">{e.event_name}</span>
+              <span className="flex-1 text-zinc-700 font-mono truncate">{e.event_name}</span>
               <span className="w-20 text-zinc-500 truncate">{e.page}</span>
               <span className="w-20 text-zinc-500 truncate capitalize">{e.feature}</span>
               <span className="w-14 text-right text-zinc-500">

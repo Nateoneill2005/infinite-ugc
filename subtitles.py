@@ -9,9 +9,14 @@ Styling: Impact bold, 3-word groups, color-coded per character, lower-middle thi
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+WHISPER_MODEL = (os.environ.get("WHISPER_MODEL") or "small").strip() or "small"
+WHISPER_DEVICE = (os.environ.get("WHISPER_DEVICE") or "cpu").strip() or "cpu"
+WHISPER_COMPUTE = (os.environ.get("WHISPER_COMPUTE_TYPE") or "int8").strip() or "int8"
 
 if TYPE_CHECKING:
     from faster_whisper import WhisperModel as _WhisperModelType
@@ -24,8 +29,16 @@ def _get_whisper() -> "_WhisperModelType":
     global _whisper_model
     if _whisper_model is None:
         from faster_whisper import WhisperModel
-        _whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+        _whisper_model = WhisperModel(
+            WHISPER_MODEL, device=WHISPER_DEVICE, compute_type=WHISPER_COMPUTE,
+        )
     return _whisper_model
+
+
+def reset_whisper_model() -> None:
+    """Drop cached Whisper weights (e.g. before caption burn retry after a failed load)."""
+    global _whisper_model
+    _whisper_model = None
 
 
 # Character colors for subtitle attribution (ASS format: &H00BBGGRR)
@@ -47,8 +60,22 @@ _STYLE_TPL = (
 )
 
 
-def _build_ass_header() -> str:
+def _build_ass_header(caption_style: str = "tiktok_bounce") -> str:
     """Build ASS header with per-character color styles."""
+    fontsize = 82
+    fontname = "Impact"
+    if caption_style in ("clean_sans", "whisper_minimal", "ali_abdaal"):
+        fontsize = 64
+        fontname = "Arial"
+    elif caption_style in ("cinema_serif", "typewriter"):
+        fontsize = 58
+        fontname = "Georgia"
+    elif caption_style in ("hormozi", "mr_beast", "impact_classic"):
+        fontsize = 92
+    style_tpl = (
+        "{name},{font},{size},{color},&H000000FF,&H00000000,&H80000000,"
+        "1,0,0,0,100,100,0,0,1,5,2,2,80,80,250,1"
+    )
     parts = [
         "[Script Info]\n",
         "ScriptType: v4.00+\n",
@@ -60,13 +87,11 @@ def _build_ass_header() -> str:
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n",
     ]
-    # Default style (white)
     parts.append(
-        f"Style: {_STYLE_TPL.format(name='Default', color=CHAR_COLORS[0])}\n")
-    # Per-character styles
+        f"Style: {style_tpl.format(name='Default', font=fontname, size=fontsize, color=CHAR_COLORS[0])}\n")
     for i, color in enumerate(CHAR_COLORS[1:], 1):
         parts.append(
-            f"Style: {_STYLE_TPL.format(name=f'Char{i}', color=color)}\n")
+            f"Style: {style_tpl.format(name=f'Char{i}', font=fontname, size=fontsize, color=color)}\n")
     parts.append("\n[Events]\n")
     parts.append(
         "Format: Layer, Start, End, Style, Name, "
@@ -159,10 +184,10 @@ def transcribe_to_words(audio_path: Path) -> list[dict]:
 
 
 def words_to_ass(words: list[dict], out_path: Path,
-                 group_size: int = 3) -> Path:
+                 group_size: int = 3, caption_style: str = "tiktok_bounce") -> Path:
     """Group words into subtitle events (Whisper fallback, no character info)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [_build_ass_header()]
+    lines = [_build_ass_header(caption_style)]
     for i in range(0, len(words), group_size):
         chunk = words[i:i + group_size]
         if not chunk:

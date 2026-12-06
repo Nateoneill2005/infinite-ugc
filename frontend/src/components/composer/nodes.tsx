@@ -13,6 +13,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import {
+  apiMediaUrl,
   characters as charsApi,
   clones as clonesApi,
   type Character,
@@ -52,7 +53,7 @@ function NodeShell({
         "group relative w-[260px] rounded-xl ring-1 ring-inset bg-ink-900/90 backdrop-blur-md shadow-lg shadow-black/20 transition",
         selected
           ? "ring-violet-500/60 shadow-glow-violet"
-          : "ring-white/[0.08]",
+          : "ring-zinc-200",
       )}
     >
       {hasInput && (
@@ -184,11 +185,13 @@ export function CharacterNode({
         {data.name ? (
           <div className="flex items-center gap-2">
             <div className={`h-10 w-10 rounded-lg bg-zinc-800 ring-1 overflow-hidden flex items-center justify-center text-zinc-600 ${
-              isClone ? "ring-violet-500/30" : "ring-white/[0.06]"
+              isClone ? "ring-zinc-300" : "ring-zinc-200"
             }`}>
               {data.thumbnail_path ? (
                 <img
-                  src={`/api${data.thumbnail_path.startsWith("/") ? data.thumbnail_path : "/" + data.thumbnail_path}`}
+                  src={apiMediaUrl(
+                    `/api${data.thumbnail_path.startsWith("/") ? data.thumbnail_path : "/" + data.thumbnail_path}`,
+                  )}
                   alt={data.name}
                   className="h-full w-full object-cover"
                 />
@@ -197,18 +200,18 @@ export function CharacterNode({
               )}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-[12px] font-semibold text-zinc-100 truncate">
+              <div className="text-[12px] font-semibold text-zinc-900 truncate">
                 {data.name}
               </div>
               <div className="flex items-center gap-1.5">
                 {isClone && (
-                  <span className="text-[9px] px-1 py-px rounded bg-violet-500/10 text-violet-300 ring-1 ring-violet-500/20">
+                  <span className="text-[9px] px-1 py-px rounded bg-zinc-100 text-zinc-700 ring-1 ring-zinc-200">
                     Clone
                   </span>
                 )}
                 <button
                   onClick={() => setOpen(true)}
-                  className="text-[10px] text-zinc-500 hover:text-zinc-200 transition"
+                  className="text-[10px] text-zinc-500 hover:text-zinc-800 transition"
                 >
                   Change
                 </button>
@@ -218,7 +221,7 @@ export function CharacterNode({
         ) : (
           <button
             onClick={() => setOpen(true)}
-            className="w-full text-[12px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] rounded-md py-2 transition flex items-center justify-center gap-1.5"
+            className="w-full text-[12px] text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 rounded-md py-2 transition flex items-center justify-center gap-1.5"
           >
             <ChevronDown className="h-3 w-3" />
             Pick a character
@@ -236,7 +239,7 @@ export function CharacterNode({
                 {/* Clones section */}
                 {clonesList && clonesList.length > 0 && (
                   <>
-                    <div className="text-[9px] uppercase tracking-wider text-violet-400 font-semibold px-1.5 pt-1 pb-0.5">
+                    <div className="text-[9px] uppercase tracking-wider text-[#1e40af] font-semibold px-1.5 pt-1 pb-0.5">
                       Clones
                     </div>
                     {clonesList.map((cl) => {
@@ -245,9 +248,9 @@ export function CharacterNode({
                         <button
                           key={`clone-${cl.id}`}
                           onClick={() => pickClone(cl)}
-                          className="w-full flex items-center gap-2 p-1.5 rounded-md hover:bg-violet-500/[0.08] transition text-left"
+                          className="w-full flex items-center gap-2 p-1.5 rounded-md hover:bg-zinc-900/[0.08] transition text-left"
                         >
-                          <div className="h-6 w-6 rounded bg-zinc-800 ring-1 ring-violet-500/20 shrink-0 overflow-hidden">
+                          <div className="h-6 w-6 rounded bg-zinc-800 ring-1 ring-zinc-200 shrink-0 overflow-hidden">
                             {face && (
                               <img
                                 src={clonesApi.assetUrl(cl.id, face.id)}
@@ -256,10 +259,10 @@ export function CharacterNode({
                               />
                             )}
                           </div>
-                          <span className="text-[11px] text-zinc-300 truncate">
+                          <span className="text-[11px] text-zinc-700 truncate">
                             {cl.name}
                           </span>
-                          <span className="text-[9px] px-1 py-px rounded bg-violet-500/10 text-violet-300 ml-auto shrink-0">
+                          <span className="text-[9px] px-1 py-px rounded bg-zinc-100 text-zinc-700 ml-auto shrink-0">
                             Clone
                           </span>
                         </button>
@@ -278,18 +281,18 @@ export function CharacterNode({
                       <button
                         key={`char-${c.id}`}
                         onClick={() => pick(c)}
-                        className="w-full flex items-center gap-2 p-1.5 rounded-md hover:bg-white/[0.06] transition text-left"
+                        className="w-full flex items-center gap-2 p-1.5 rounded-md hover:bg-zinc-100 transition text-left"
                       >
-                        <div className="h-6 w-6 rounded bg-zinc-800 ring-1 ring-white/[0.06] shrink-0 overflow-hidden">
+                        <div className="h-6 w-6 rounded bg-zinc-800 ring-1 ring-zinc-200 shrink-0 overflow-hidden">
                           {c.reference_image_path && (
                             <img
-                              src={`/api/${c.reference_image_path}`}
+                              src={apiMediaUrl(`/api/${c.reference_image_path}`)}
                               alt={c.name}
                               className="h-full w-full object-cover"
                             />
                           )}
                         </div>
-                        <span className="text-[11px] text-zinc-300 truncate">
+                        <span className="text-[11px] text-zinc-700 truncate">
                           {c.name}
                         </span>
                       </button>
@@ -339,7 +342,7 @@ export function TextNode({
           value={data.text}
           onChange={(e) => update(e.target.value)}
           rows={rows}
-          className="w-full bg-transparent text-[11.5px] text-zinc-200 focus:outline-none resize-none placeholder-zinc-600 nodrag leading-snug"
+          className="w-full bg-transparent text-[11.5px] text-zinc-800 focus:outline-none resize-none placeholder-zinc-600 nodrag leading-snug"
           placeholder="Type here..."
         />
         <div className="mt-1 flex items-center justify-between text-[10px] text-zinc-600 tnum">
@@ -386,7 +389,7 @@ export function GenerateNode({
           <select
             value={data.studio}
             onChange={(e) => update({ studio: e.target.value })}
-            className="mt-0.5 w-full bg-white/[0.04] text-[11.5px] text-zinc-200 rounded-md px-2 py-1 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40"
+            className="mt-0.5 w-full bg-zinc-100 text-[11.5px] text-zinc-800 rounded-md px-2 py-1 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10"
           >
             {STUDIOS.map((s) => (
               <option key={s.id} value={s.id}>
@@ -409,7 +412,7 @@ export function GenerateNode({
           <select
             value={data.model}
             onChange={(e) => update({ model: e.target.value })}
-            className="mt-0.5 w-full bg-white/[0.04] text-[11.5px] text-zinc-200 rounded-md px-2 py-1 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40"
+            className="mt-0.5 w-full bg-zinc-100 text-[11.5px] text-zinc-800 rounded-md px-2 py-1 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10"
           >
             {AI_MODELS.map((m) => (
               <option key={m.id} value={m.id}>
@@ -432,7 +435,7 @@ export function GenerateNode({
           <select
             value={data.format}
             onChange={(e) => update({ format: e.target.value })}
-            className="mt-0.5 w-full bg-white/[0.04] text-[11.5px] text-zinc-200 rounded-md px-2 py-1 ring-1 ring-inset ring-white/[0.06] focus:outline-none focus:ring-violet-500/40"
+            className="mt-0.5 w-full bg-zinc-100 text-[11.5px] text-zinc-800 rounded-md px-2 py-1 ring-1 ring-inset ring-zinc-200 focus:outline-none focus:ring-zinc-900/10"
           >
             {OUTPUT_FORMATS.map((f) => (
               <option key={f.id} value={f.id}>
@@ -447,8 +450,8 @@ export function GenerateNode({
           )}
         </div>
 
-        <label className="flex items-center justify-between gap-2 p-1.5 rounded-md bg-white/[0.02] cursor-pointer">
-          <span className="text-[10.5px] text-zinc-300">Auto-render</span>
+        <label className="flex items-center justify-between gap-2 p-1.5 rounded-md bg-zinc-50 cursor-pointer">
+          <span className="text-[10.5px] text-zinc-700">Auto-render</span>
           <input
             type="checkbox"
             checked={data.auto_render}

@@ -95,7 +95,7 @@ export function ConceptEditor({
     editorProps: {
       attributes: {
         class:
-          "prose prose-invert max-w-none focus:outline-none min-h-[100px] text-[14px] leading-relaxed text-zinc-200",
+          "prose prose-invert max-w-none focus:outline-none min-h-[100px] text-[14px] leading-relaxed text-zinc-800",
       },
     },
   });
@@ -165,7 +165,7 @@ export function ConceptEditor({
 
       {/* Slash menu */}
       {showSlash && (
-        <div className="absolute z-30 mt-1 left-2 glass-strong rounded-xl shadow-xl overflow-hidden ring-1 ring-white/[0.08] min-w-[220px]">
+        <div className="absolute z-30 mt-1 left-2 glass-strong rounded-xl shadow-xl overflow-hidden ring-1 ring-zinc-200 min-w-[220px]">
           <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-zinc-600 font-semibold border-b border-white/[0.04]">
             Insert
           </div>
@@ -177,8 +177,8 @@ export function ConceptEditor({
               className={cn(
                 "w-full flex items-center gap-3 px-3 py-2 text-left transition",
                 i === slashIdx
-                  ? "bg-violet-500/[0.12] text-violet-200"
-                  : "text-zinc-300 hover:bg-white/[0.04]",
+                  ? "bg-zinc-900/[0.12] text-zinc-800"
+                  : "text-zinc-700 hover:bg-zinc-100",
               )}
             >
               <span className="text-zinc-400">{it.icon}</span>

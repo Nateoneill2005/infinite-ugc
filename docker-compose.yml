@@ -1,0 +1,47 @@
+# Drama Studio — one service, local only.
+#
+#   docker compose up -d --build
+#   open http://127.0.0.1:8080
+#
+# First boot creates the SQLite database and the instance user. Add provider
+# keys in Settings → API Keys; they are written to /app/config/.env inside the
+# named volume, so they survive restarts.
+#
+# If you prefer to seed keys before first boot, create ./config/.env on the
+# host and uncomment the env_file block below (the volume path stays the same).
+
+services:
+  drama-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: drama-studio:selfhosted
+    # env_file:
+    #   - path: ./config/.env
+    #     required: false
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PORT: "8080"
+      BYOK_ENV_PATH: /app/config/.env
+      APP_URL: http://127.0.0.1:8080
+      CORS_ORIGINS: http://127.0.0.1:8080
+    volumes:
+      - drama-studio-config:/app/config
+      - drama-studio-data:/app/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  drama-studio-config:
+  drama-studio-data:

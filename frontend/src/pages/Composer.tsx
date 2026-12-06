@@ -305,10 +305,10 @@ function ComposerCanvas() {
   return (
     <div className="h-full flex">
       {/* Left palette */}
-      <div className="w-56 shrink-0 border-r border-white/[0.06] bg-ink-950/60 backdrop-blur-xl flex flex-col">
-        <div className="px-3 py-3 border-b border-white/[0.06]">
-          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-zinc-200">
-            <Network className="h-3.5 w-3.5 text-violet-400" /> Variant Composer
+      <div className="w-56 shrink-0 border-r border-zinc-200 bg-ink-950/60 backdrop-blur-xl flex flex-col">
+        <div className="px-3 py-3 border-b border-zinc-200">
+          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-zinc-800">
+            <Network className="h-3.5 w-3.5 text-[#1e40af]" /> Variant Composer
           </div>
           <p className="text-[11px] text-zinc-500 mt-1 leading-snug">
             Drag nodes onto the canvas, connect them. Every path = 1 variant.
@@ -328,7 +328,7 @@ function ComposerCanvas() {
                 draggable
                 onDragStart={(e) => onDragStart(e, p.kind)}
                 className={cn(
-                  "group flex items-center gap-2 p-2 rounded-lg ring-1 ring-inset ring-white/[0.06] bg-ink-900/40 hover:bg-ink-900/60 hover:ring-violet-500/30 cursor-grab active:cursor-grabbing transition",
+                  "group flex items-center gap-2 p-2 rounded-lg ring-1 ring-inset ring-zinc-200 bg-ink-900/40 hover:bg-ink-900/60 hover:ring-zinc-300 cursor-grab active:cursor-grabbing transition",
                 )}
               >
                 <div
@@ -340,7 +340,7 @@ function ComposerCanvas() {
                   <Icon className="h-3 w-3" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[11.5px] font-semibold text-zinc-200">
+                  <div className="text-[11.5px] font-semibold text-zinc-800">
                     {meta.label}
                   </div>
                   <div className="text-[10px] text-zinc-600 truncate">
@@ -353,10 +353,10 @@ function ComposerCanvas() {
         </div>
 
         {/* Board actions */}
-        <div className="p-2 space-y-1.5 border-t border-white/[0.06]">
+        <div className="p-2 space-y-1.5 border-t border-zinc-200">
           <button
             onClick={handleResetToStarter}
-            className="w-full text-[11px] text-zinc-500 hover:text-zinc-200 px-2 py-1.5 rounded-md hover:bg-white/[0.04] transition"
+            className="w-full text-[11px] text-zinc-500 hover:text-zinc-800 px-2 py-1.5 rounded-md hover:bg-zinc-100 transition"
           >
             Reset to starter
           </button>
@@ -400,12 +400,12 @@ function ComposerCanvas() {
             color="rgba(255,255,255,0.04)"
           />
           <Controls
-            className="!bg-ink-900/90 !border-white/[0.06] !rounded-xl !shadow-lg backdrop-blur-xl"
+            className="!bg-ink-900/90 !border-zinc-200 !rounded-xl !shadow-lg backdrop-blur-xl"
             position="bottom-right"
           />
           <MiniMap
             position="bottom-left"
-            className="!bg-ink-900/90 !rounded-xl !border !border-white/[0.06] !shadow-lg backdrop-blur-xl"
+            className="!bg-ink-900/90 !rounded-xl !border !border-zinc-200 !shadow-lg backdrop-blur-xl"
             nodeColor={(n) => {
               const k = (n.data as ComposerNodeData)?.kind ?? "hook";
               const map: Record<string, string> = {
@@ -434,10 +434,10 @@ function ComposerCanvas() {
         {nodes.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="glass-strong rounded-2xl p-8 max-w-md text-center pointer-events-auto shadow-2xl">
-              <div className="inline-flex p-3 rounded-xl bg-violet-500/10 ring-1 ring-violet-500/20 mb-4">
-                <Network className="h-6 w-6 text-violet-400" />
+              <div className="inline-flex p-3 rounded-xl bg-zinc-100 ring-1 ring-zinc-200 mb-4">
+                <Network className="h-6 w-6 text-[#1e40af]" />
               </div>
-              <h3 className="text-[16px] font-semibold text-zinc-100 mb-2">
+              <h3 className="text-[16px] font-semibold text-zinc-900 mb-2">
                 Start composing
               </h3>
               <p className="text-[13px] text-zinc-400 mb-6 leading-relaxed">
@@ -478,11 +478,11 @@ function VariantSummary({
       <div className="glass-strong rounded-2xl p-4 min-w-[260px] shadow-2xl">
         <div className="relative">
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-2">
-            <Wand2 className="h-3 w-3 text-violet-400" />
+            <Wand2 className="h-3 w-3 text-[#1e40af]" />
             Variants ready
           </div>
           <div className="flex items-baseline gap-2 mb-3">
-            <div className="text-4xl font-bold text-zinc-100 tnum tracking-tighter">
+            <div className="text-4xl font-bold text-zinc-900 tnum tracking-tighter">
               <NumberTicker value={variantCount} />
             </div>
             <div className="text-[12px] text-zinc-500">
@@ -513,7 +513,7 @@ function VariantSummary({
             {busy ? "Queueing..." : `Generate ${variantCount}`}
           </Button>
 
-          <div className="mt-3 pt-2 border-t border-white/[0.06] text-[10px] text-zinc-600 flex items-center gap-1.5">
+          <div className="mt-3 pt-2 border-t border-zinc-200 text-[10px] text-zinc-600 flex items-center gap-1.5">
             <Save className="h-2.5 w-2.5" />
             Auto-saved to browser
           </div>

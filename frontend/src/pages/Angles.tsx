@@ -14,6 +14,7 @@ import {
   Loader2,
   BarChart3,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   angles as api,
   type AngleRecord,
@@ -35,7 +36,7 @@ const ANGLE_TYPE_COLORS: Record<string, string> = {
   logical: "bg-blue-500/10 text-blue-400 ring-blue-500/20",
   social_proof: "bg-amber-500/10 text-amber-400 ring-amber-500/20",
   urgency: "bg-red-500/10 text-red-400 ring-red-500/20",
-  curiosity: "bg-violet-500/10 text-violet-400 ring-violet-500/20",
+  curiosity: "bg-zinc-100 text-[#1e40af] ring-zinc-200",
   authority: "bg-emerald-500/10 text-emerald-400 ring-emerald-500/20",
 };
 
@@ -122,15 +123,16 @@ export default function AnglesPage() {
   // ── Analyze view ──────────────────────────────────────────
   if (view === "analyze") {
     return (
+      <BlurFade delay={0.05} inView>
       <div className="px-6 py-6 max-w-[800px] mx-auto space-y-6">
         <div>
           <button
             onClick={() => setView("list")}
-            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-200 mb-3 transition"
+            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-800 mb-3 transition"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back
           </button>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Analyze product
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -189,6 +191,7 @@ export default function AnglesPage() {
           </div>
         </Card>
       </div>
+      </BlurFade>
     );
   }
 
@@ -204,11 +207,11 @@ export default function AnglesPage() {
               setView("list");
               setActive(null);
             }}
-            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-200 mb-3 transition"
+            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-800 mb-3 transition"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> All analyses
           </button>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             {active.product_name}
           </h1>
           {a.summary && (
@@ -226,7 +229,7 @@ export default function AnglesPage() {
                 <TrendingUp className="h-4 w-4 text-blue-400" />
               </div>
               <div>
-                <h3 className="text-[12px] font-semibold text-zinc-200 mb-1">
+                <h3 className="text-[12px] font-semibold text-zinc-800 mb-1">
                   Competitive positioning
                 </h3>
                 <p className="text-[12px] text-zinc-400 leading-relaxed">
@@ -241,14 +244,14 @@ export default function AnglesPage() {
         {mix && (
           <Card className="p-4">
             <div className="flex items-center gap-3 mb-3">
-              <BarChart3 className="h-4 w-4 text-violet-400" />
-              <h3 className="text-[12px] font-semibold text-zinc-200">
+              <BarChart3 className="h-4 w-4 text-[#1e40af]" />
+              <h3 className="text-[12px] font-semibold text-zinc-800">
                 Recommended content mix
               </h3>
             </div>
             <div className="flex items-center gap-2 h-6 rounded-lg overflow-hidden">
               <div
-                className="h-full bg-violet-500/40 rounded-l-lg flex items-center justify-center text-[9px] font-bold text-violet-200"
+                className="h-full bg-zinc-900/40 rounded-l-lg flex items-center justify-center text-[9px] font-bold text-zinc-800"
                 style={{ width: `${mix.video_pct}%` }}
               >
                 Video {mix.video_pct}%
@@ -283,7 +286,7 @@ export default function AnglesPage() {
                     <div className="p-1.5 rounded-md bg-amber-500/10">
                       <Users className="h-3.5 w-3.5 text-amber-400" />
                     </div>
-                    <h4 className="text-[12px] font-semibold text-zinc-100">
+                    <h4 className="text-[12px] font-semibold text-zinc-900">
                       {seg.name}
                     </h4>
                   </div>
@@ -343,14 +346,14 @@ export default function AnglesPage() {
                       onClick={() =>
                         setExpandedAngle(isExpanded ? null : i)
                       }
-                      className="w-full flex items-center gap-3 px-4 py-3 hover:bg-white/[0.02] transition text-left"
+                      className="w-full flex items-center gap-3 px-4 py-3 hover:bg-zinc-50 transition text-left"
                     >
-                      <div className="p-1.5 rounded-md bg-violet-500/10">
-                        <Lightbulb className="h-3.5 w-3.5 text-violet-400" />
+                      <div className="p-1.5 rounded-md bg-zinc-100">
+                        <Lightbulb className="h-3.5 w-3.5 text-[#1e40af]" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-semibold text-zinc-100">
+                          <span className="text-[13px] font-semibold text-zinc-900">
                             {angle.name}
                           </span>
                           <span
@@ -374,21 +377,21 @@ export default function AnglesPage() {
                       <div className="px-4 pb-4 pt-1 border-t border-white/[0.04] space-y-3">
                         {/* Hooks */}
                         <div>
-                          <div className="text-[9px] uppercase tracking-wider text-violet-400 font-semibold mb-1.5">
+                          <div className="text-[9px] uppercase tracking-wider text-[#1e40af] font-semibold mb-1.5">
                             Hooks ({angle.hooks.length})
                           </div>
                           <div className="space-y-1.5">
                             {angle.hooks.map((hook, j) => (
                               <div
                                 key={j}
-                                className="group flex items-start gap-2 p-2 rounded-lg bg-white/[0.02]"
+                                className="group flex items-start gap-2 p-2 rounded-lg bg-zinc-50"
                               >
-                                <span className="flex-1 text-[12px] text-zinc-200 leading-relaxed">
+                                <span className="flex-1 text-[12px] text-zinc-800 leading-relaxed">
                                   &ldquo;{hook}&rdquo;
                                 </span>
                                 <button
                                   onClick={() => copyHook(hook)}
-                                  className="p-1 text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100 transition shrink-0"
+                                  className="p-1 text-zinc-600 hover:text-zinc-700 opacity-0 group-hover:opacity-100 transition shrink-0"
                                 >
                                   <Copy className="h-3 w-3" />
                                 </button>
@@ -407,7 +410,7 @@ export default function AnglesPage() {
                               {angle.content_formats.map((f, j) => (
                                 <span
                                   key={j}
-                                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.04] text-zinc-400 ring-1 ring-white/[0.06]"
+                                  className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-400 ring-1 ring-zinc-200"
                                 >
                                   {f.replace("_", " ")}
                                 </span>
@@ -422,7 +425,7 @@ export default function AnglesPage() {
                             <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
                               Example script
                             </div>
-                            <div className="text-[11px] text-zinc-400 bg-white/[0.02] rounded-lg p-3 italic leading-relaxed">
+                            <div className="text-[11px] text-zinc-400 bg-zinc-50 rounded-lg p-3 italic leading-relaxed">
                               {angle.example_script}
                             </div>
                           </div>
@@ -444,7 +447,7 @@ export default function AnglesPage() {
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Marketing Angles
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -484,13 +487,13 @@ export default function AnglesPage() {
             <Card key={a.id} className="group">
               <button
                 onClick={() => openDetail(a.id)}
-                className="w-full flex items-center gap-4 px-4 py-3 hover:bg-white/[0.02] transition text-left"
+                className="w-full flex items-center gap-4 px-4 py-3 hover:bg-zinc-50 transition text-left"
               >
                 <div className="p-2 rounded-lg bg-gradient-to-br from-violet-500/10 to-rose-500/10">
-                  <Target className="h-4 w-4 text-violet-400" />
+                  <Target className="h-4 w-4 text-[#1e40af]" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-semibold text-zinc-100">
+                  <div className="text-[13px] font-semibold text-zinc-900">
                     {a.product_name}
                   </div>
                   <div className="text-[11px] text-zinc-500 truncate mt-0.5">

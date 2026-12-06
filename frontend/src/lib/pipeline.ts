@@ -43,6 +43,7 @@ export interface PortDef {
 export const PIPELINE_NODE_KINDS = [
   "script_gen",
   "character_ref",
+  "actor_pick",
   "image_gen",
   "video_gen",
   "tts",
@@ -55,6 +56,7 @@ export const PIPELINE_NODE_KINDS = [
   "audio_upload",
   "lut_filter",
   "scene_splitter",
+  "lip_sync",
 ] as const;
 
 export type PipelineNodeKind = (typeof PIPELINE_NODE_KINDS)[number];
@@ -97,6 +99,18 @@ export const NODE_REGISTRY: Record<PipelineNodeKind, PipelineNodeMeta> = {
     accent: "from-pink-500 to-pink-600",
     inputs: [],
     outputs: [{ id: "audio", label: "Audio", type: "AUDIO" }],
+  },
+  actor_pick: {
+    kind: "actor_pick",
+    label: "Actor / Face",
+    description: "Cast character, Actor Library, or upload a photo",
+    category: "input",
+    accent: "from-rose-500 to-pink-600",
+    inputs: [],
+    outputs: [
+      { id: "ref_image", label: "Face Ref", type: "IMAGE" },
+      { id: "voice_id", label: "Voice ID", type: "TEXT" },
+    ],
   },
 
   // ── Generation nodes ─────────────────────────────────────
@@ -231,6 +245,21 @@ export const NODE_REGISTRY: Record<PipelineNodeKind, PipelineNodeMeta> = {
       { id: "dialogue", label: "Dialogue", type: "TEXT" },
     ],
   },
+  lip_sync: {
+    kind: "lip_sync",
+    label: "Lip Sync / Synchronizer",
+    description: "Kling lip sync — match mouth movement to audio track",
+    category: "post",
+    accent: "from-teal-500 to-cyan-600",
+    inputs: [
+      { id: "video", label: "Video", type: "VIDEO", required: true },
+      { id: "audio", label: "Audio", type: "AUDIO" },
+    ],
+    outputs: [
+      { id: "video", label: "Synced Video", type: "VIDEO" },
+      { id: "audio", label: "Audio", type: "AUDIO" },
+    ],
+  },
 
   // ── Output nodes ─────────────────────────────────────────
   assembly: {
@@ -290,9 +319,20 @@ export function defaultParams(kind: PipelineNodeKind): Record<string, unknown> {
     case "text_input":
       return { value: "" };
     case "image_upload":
-      return { url: "", file: null };
+      return { url: "", server_path: "", preview_url: "" };
     case "audio_upload":
-      return { url: "", file: null };
+      return { url: "", server_path: "" };
+    case "actor_pick":
+      return {
+        source: "",
+        label: "",
+        url: "",
+        server_path: "",
+        preview_url: "",
+        voice_id: "",
+        character_id: null as number | null,
+        avatar_id: "",
+      };
     case "script_gen":
       return { studio: "ugc", num_scenes: 4, style: "natural", temperature: 0.8 };
     case "character_ref":
@@ -311,6 +351,8 @@ export function defaultParams(kind: PipelineNodeKind): Record<string, unknown> {
       return { lut: "none", brightness: 0, contrast: 0, saturation: 0 };
     case "scene_splitter":
       return {};
+    case "lip_sync":
+      return { provider: "kling", passthrough_without_audio: true };
     case "assembly":
       return { format: "mp4", fps: 30, resolution: "1080x1920" };
     case "export":
@@ -343,6 +385,13 @@ export interface PipelineGraph {
   edges: PipelineEdge[];
   name?: string;
 }
+
+/** Blank canvas — Workflow Builder opens here until the user picks a template or saved workflow. */
+export const EMPTY_PIPELINE: PipelineGraph = {
+  name: "Untitled Pipeline",
+  nodes: [],
+  edges: [],
+};
 
 export function savePipeline(graph: PipelineGraph) {
   try {
@@ -384,6 +433,30 @@ export const STARTER_PIPELINE: PipelineGraph = {
       data: { kind: "text_input", params: { value: "POV: you just found the best side hustle" } },
     },
     {
+      id: "actor",
+      type: "actor_pick",
+      position: { x: 50, y: 80 },
+      data: {
+        kind: "actor_pick",
+        params: {
+          source: "",
+          label: "",
+          url: "",
+          server_path: "",
+          preview_url: "",
+          voice_id: "",
+          character_id: null,
+          avatar_id: "",
+        },
+      },
+    },
+    {
+      id: "ref_image",
+      type: "image_upload",
+      position: { x: 50, y:420 },
+      data: { kind: "image_upload", params: { url: "", server_path: "", preview_url: "" } },
+    },
+    {
       id: "script",
       type: "script_gen",
       position: { x: 350, y: 200 },
@@ -421,6 +494,8 @@ export const STARTER_PIPELINE: PipelineGraph = {
     },
   ],
   edges: [
+    { id: "e0", source: "actor", sourceHandle: "ref_image", target: "images", targetHandle: "ref_image" },
+    { id: "e0b", source: "ref_image", sourceHandle: "image", target: "images", targetHandle: "ref_image" },
     { id: "e1", source: "concept", sourceHandle: "text", target: "script", targetHandle: "concept" },
     { id: "e2", source: "script", sourceHandle: "scenes", target: "images", targetHandle: "scenes" },
     { id: "e3", source: "images", sourceHandle: "image", target: "video", targetHandle: "start_frame" },

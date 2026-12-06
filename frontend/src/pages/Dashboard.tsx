@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   DollarSign,
@@ -8,8 +8,12 @@ import {
   Sparkles,
   ArrowUpRight,
   Wand2,
-  Loader2,
+  PanelTop,
 } from "lucide-react";
+import { gsap } from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import Balancer from "react-wrap-balancer";
+import { Drawer } from "vaul";
 import {
   system,
   episodes as episodesApi,
@@ -27,17 +31,45 @@ import {
 } from "@/components/ui";
 import { VideoCard } from "@/components/VideoCard";
 import { SpendChart } from "@/components/SpendChart";
-import {
-  AnimatedGradientText,
-  NumberTicker,
-  GridPattern,
-  PulseDot,
-  BorderBeam,
-} from "@/components/magic";
+import { AppPage } from "@/components/layout/AppPage";
+import { LastVideoStatusCard } from "@/components/ActiveBuildBanner";
+import { STUDIO_BUILD_PATH, saveStudioConcept } from "@/lib/studioHandoff";
+
+const PLACEHOLDERS = [
+  'e.g. "Skincare testimonial — walking selfie, native audio"',
+  'e.g. "Supplement POV unboxing with ingredient callouts"',
+  'e.g. "SaaS demo — founder POV, screen overlay, shop CTA"',
+  'e.g. "Fitness app testimonial — post-workout selfie"',
+  'e.g. "Protein powder taste test — kitchen counter POV"',
+];
+
+const EXAMPLE_CONCEPTS = [
+  {
+    label: "Skincare testimonial",
+    concept:
+      "Walking selfie skincare testimonial — creator shares morning routine, before/after glow, ends with shop-now CTA",
+  },
+  {
+    label: "Supplement unboxing",
+    concept:
+      "POV supplement unboxing — handheld camera, genuine reaction, ingredient callouts, 15s native audio",
+  },
+  {
+    label: "SaaS POV demo",
+    concept:
+      "SaaS founder POV — pain-point hook, quick dashboard demo overlay, ends with free-trial CTA",
+  },
+  {
+    label: "Fitness app",
+    concept:
+      "Fitness app UGC — post-workout selfie, show app tracking stats, motivational hook",
+  },
+] as const;
 import type { CostItem } from "@/lib/api";
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [costs, setCosts] = useState<{
     total_usd: number;
     episode_count: number;
@@ -50,15 +82,8 @@ export default function Dashboard() {
   const [concept, setConcept] = useState("");
   const [busy, setBusy] = useState(false);
   const [phIdx, setPhIdx] = useState(0);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
 
-  // Cycling placeholder examples — keeps the input alive
-  const PLACEHOLDERS = [
-    'e.g. "Shrek catches Fiona texting Donkey at 2am"',
-    'e.g. "Bart Simpson runs a Ponzi scheme on Springfield"',
-    'e.g. "Patrick Star steals SpongeBob\'s girl"',
-    'e.g. "Peter Griffin secretly works at Tesla"',
-    'e.g. "Donkey\'s ex pulls up to the swamp"',
-  ];
   useEffect(() => {
     if (busy || concept) return;
     const t = setInterval(() => {
@@ -67,10 +92,62 @@ export default function Dashboard() {
     return () => clearInterval(t);
   }, [busy, concept]);
 
-  useEffect(() => {
-    system.costs().then(setCosts).catch(() => {});
-    system.env().then(setEnv).catch(() => {});
+  const loadEpisodes = useCallback(() => {
     episodesApi.list().then(setEpisodes).catch(() => setEpisodes([]));
+  }, []);
+
+  useEffect(() => {
+    system.myCosts().then(setCosts).catch(() => {});
+    system.env().then(setEnv).catch(() => {});
+    loadEpisodes();
+  }, [loadEpisodes]);
+
+  useEffect(() => {
+    const onChanged = () => loadEpisodes();
+    window.addEventListener("ds:episodes-changed", onChanged);
+    return () => window.removeEventListener("ds:episodes-changed", onChanged);
+  }, [loadEpisodes]);
+
+  useLayoutEffect(() => {
+    if (typeof window === "undefined" || !rootRef.current) return;
+    gsap.registerPlugin(ScrollTrigger);
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        "[data-stat-card]",
+        { opacity: 0, y: 18 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: 0.6,
+          stagger: 0.08,
+          ease: "power3.out",
+          scrollTrigger: {
+            trigger: "[data-stat-grid]",
+            start: "top 90%",
+            once: true,
+          },
+        },
+      );
+
+      gsap.utils.toArray<HTMLElement>("[data-dash-reveal]").forEach((el) => {
+        gsap.fromTo(
+          el,
+          { opacity: 0, y: 20 },
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.65,
+            ease: "power2.out",
+            scrollTrigger: {
+              trigger: el,
+              start: "top 90%",
+              once: true,
+            },
+          },
+        );
+      });
+    }, rootRef);
+    return () => ctx.revert();
   }, []);
 
   async function quickGenerate() {
@@ -97,28 +174,29 @@ export default function Dashboard() {
   const keysTotal = Object.keys(env).length;
 
   return (
-    <div className="px-6 py-6 max-w-[1400px] mx-auto space-y-8">
-      {/* Hero */}
-      <div className="relative overflow-hidden rounded-2xl ring-1 ring-white/[0.06] bg-gradient-to-br from-violet-500/[0.04] via-ink-900/40 to-ink-900/40 p-6">
-        <GridPattern className="opacity-50" />
+    <div ref={rootRef}>
+    <AppPage className="space-y-8">
+      <div
+        data-dash-reveal
+        className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm"
+      >
         <div className="relative flex items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight text-zinc-100">
-              Welcome back to{" "}
-              <AnimatedGradientText>Drama Studio</AnimatedGradientText>
+            <h1 className="text-3xl font-semibold tracking-tight text-zinc-900">
+              Welcome back
             </h1>
-            <p className="text-[13px] text-zinc-400 mt-2 flex items-center gap-3">
+            <p className="mt-2 flex items-center gap-3 text-[13px] text-zinc-600">
               {episodes ? (
                 <>
                   <span className="flex items-center gap-1.5">
-                    <PulseDot color="emerald" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     <span className="tnum">{done.length}</span> ready
                   </span>
                   {running.length > 0 && (
                     <>
                       <span className="text-zinc-700">·</span>
                       <span className="flex items-center gap-1.5">
-                        <PulseDot color="violet" />
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#1e40af]" />
                         <span className="tnum">{running.length}</span> rendering
                       </span>
                     </>
@@ -128,31 +206,88 @@ export default function Dashboard() {
                 "Loading workspace..."
               )}
             </p>
+            <p className="mt-3 max-w-xl text-[12.5px] leading-6 text-zinc-600">
+              <Balancer>
+                Your fastest path from concept to a publish-ready ad — start in UGC Studio Build, then track renders here.
+              </Balancer>
+            </p>
+            <LastVideoStatusCard className="mt-4 max-w-lg" />
           </div>
-          <Button
-            variant="primary"
-            size="md"
-            icon={<Sparkles className="h-3.5 w-3.5" />}
-            onClick={() => navigate("/generate")}
-          >
-            New generation
-          </Button>
+          <div className="flex items-center gap-2">
+            <Drawer.Root open={snapshotOpen} onOpenChange={setSnapshotOpen} shouldScaleBackground={false}>
+              <Drawer.Trigger asChild>
+                <Button variant="secondary" size="md" icon={<PanelTop className="h-3.5 w-3.5" />} className="lg:hidden">
+                  Workspace snapshot
+                </Button>
+              </Drawer.Trigger>
+              <Drawer.Portal>
+                <Drawer.Overlay className="fixed inset-0 z-50 bg-zinc-900/40 backdrop-blur-sm lg:hidden" />
+                <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border border-zinc-200 bg-white p-6 lg:hidden">
+                  <div className="mx-auto mb-4 h-1 w-12 rounded-full bg-zinc-200" />
+                  <Drawer.Title className="text-sm font-semibold text-zinc-900">Workspace snapshot</Drawer.Title>
+                  <Drawer.Description className="mt-1 text-xs text-zinc-600">Quick status before you launch the next batch.</Drawer.Description>
+                  <div className="mt-5 grid grid-cols-2 gap-3">
+                    <Card className="p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-zinc-500">Renders</p>
+                      <p className="mt-1 text-lg font-semibold text-zinc-900">{episodes ? episodes.length : "—"}</p>
+                    </Card>
+                    <Card className="p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-zinc-500">Spend</p>
+                      <p className="mt-1 text-lg font-semibold text-zinc-900">{costs ? `$${costs.total_usd.toFixed(2)}` : "—"}</p>
+                    </Card>
+                    <Card className="col-span-2 p-3">
+                      <p className="text-[11px] uppercase tracking-wide text-zinc-500">Next action</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSnapshotOpen(false);
+                          navigate(STUDIO_BUILD_PATH);
+                        }}
+                        className="mt-2 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-left text-[12px] font-medium text-zinc-900 transition hover:bg-zinc-100"
+                      >
+                        New UGC ad
+                      </button>
+                    </Card>
+                  </div>
+                </Drawer.Content>
+              </Drawer.Portal>
+            </Drawer.Root>
+            <Button
+              variant="secondary"
+              size="md"
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              onClick={() => navigate("/generate")}
+            >
+              Create hub
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              icon={<Wand2 className="h-3.5 w-3.5" />}
+              onClick={() => navigate(STUDIO_BUILD_PATH)}
+            >
+              New UGC ad
+            </Button>
+          </div>
         </div>
       </div>
 
-      {/* Quick generate */}
-      <Card className="relative overflow-hidden p-5">
-        {busy && <BorderBeam duration={4} size={300} />}
-        <div className="flex items-center gap-2 mb-3">
-          <div className="p-1.5 rounded-md bg-violet-500/10 ring-1 ring-violet-500/20">
-            <Wand2 className="h-3.5 w-3.5 text-violet-400" />
+      <Card data-dash-reveal className="p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <div className="rounded-md border border-zinc-200 bg-zinc-50 p-1.5">
+            <Wand2 className="h-3.5 w-3.5 text-zinc-700" />
           </div>
           <div>
-            <div className="text-[13px] font-semibold text-zinc-100">
-              Quick Generate
-            </div>
-            <div className="text-[11.5px] text-zinc-500">
-              Type a concept — we'll route it to the right studio
+            <div className="text-[13px] font-semibold text-zinc-900">Quick drama script</div>
+            <div className="text-[11.5px] text-zinc-600">
+              One-line concept → episodic script. For UGC ads, use{" "}
+              <button
+                type="button"
+                onClick={() => navigate(STUDIO_BUILD_PATH)}
+                className="font-medium text-zinc-900 underline-offset-2 hover:underline"
+              >
+                UGC Studio Build
+              </button>
             </div>
           </div>
         </div>
@@ -176,59 +311,69 @@ export default function Dashboard() {
         </div>
       </Card>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Stat
-          label="Total Renders"
-          value={
-            episodes ? (
-              <NumberTicker value={episodes.length} />
-            ) : (
-              "—"
-            )
-          }
-          icon={<Film className="h-3.5 w-3.5" />}
-          loading={!episodes}
-        />
-        <Stat
-          label="Total Spend"
-          value={
-            costs ? (
-              <NumberTicker value={costs.total_usd} prefix="$" decimals={2} />
-            ) : (
-              "—"
-            )
-          }
-          icon={<DollarSign className="h-3.5 w-3.5" />}
-          loading={!costs}
-        />
-        <Stat
-          label="Avg / Episode"
-          value={
-            costs ? (
-              <NumberTicker
-                value={costs.avg_per_episode}
-                prefix="$"
-                decimals={2}
-              />
-            ) : (
-              "—"
-            )
-          }
-          icon={<TrendingUp className="h-3.5 w-3.5" />}
-          loading={!costs}
-        />
-        <Stat
-          label="API Health"
-          value={keysTotal ? `${keysOk}/${keysTotal}` : "—"}
-          icon={<Zap className="h-3.5 w-3.5" />}
-          loading={!keysTotal}
-        />
+      <Card data-dash-reveal className="p-5">
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <div className="text-[13px] font-semibold text-zinc-900">Try these concepts</div>
+            <div className="text-[11.5px] text-zinc-600">
+              Trusted by performance marketers — tap a concept to open UGC Studio Build
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {EXAMPLE_CONCEPTS.map((ex) => (
+            <button
+              key={ex.label}
+              type="button"
+              onClick={() => {
+                saveStudioConcept(ex.concept);
+                navigate(STUDIO_BUILD_PATH);
+              }}
+              className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11.5px] font-medium text-zinc-700 transition hover:border-[#1e40af]/30 hover:bg-[#eff6ff] hover:text-[#1e40af]"
+            >
+              {ex.label}
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      <div data-stat-grid className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div data-stat-card>
+          <Stat
+            label="Total Renders"
+            value={episodes ? episodes.length : "—"}
+            icon={<Film className="h-3.5 w-3.5" />}
+            loading={!episodes}
+          />
+        </div>
+        <div data-stat-card>
+          <Stat
+            label="Total Spend"
+            value={costs ? `$${costs.total_usd.toFixed(2)}` : "—"}
+            icon={<DollarSign className="h-3.5 w-3.5" />}
+            loading={!costs}
+          />
+        </div>
+        <div data-stat-card>
+          <Stat
+            label="Avg / Video"
+            value={costs ? `$${costs.avg_per_episode.toFixed(2)}` : "—"}
+            icon={<TrendingUp className="h-3.5 w-3.5" />}
+            loading={!costs}
+          />
+        </div>
+        <div data-stat-card>
+          <Stat
+            label="API Health"
+            value={keysTotal ? `${keysOk}/${keysTotal}` : "—"}
+            icon={<Zap className="h-3.5 w-3.5" />}
+            loading={!keysTotal}
+          />
+        </div>
       </div>
 
-      {/* Spend chart — recharts */}
       {costs && costs.recent && costs.recent.length > 0 && (
-        <section>
+        <section data-dash-reveal>
           <SectionHeader
             title="Spend Trend"
             description="Last 7 days · all providers"
@@ -239,8 +384,7 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Recent renders */}
-      <section>
+      <section data-dash-reveal>
         <SectionHeader
           title="Recent Renders"
           description="Hover any card to preview"
@@ -248,7 +392,7 @@ export default function Dashboard() {
             episodes && episodes.length > 0 && (
               <Link
                 to="/episodes"
-                className="text-[12px] text-zinc-400 hover:text-zinc-100 flex items-center gap-1 transition"
+                className="flex items-center gap-1 text-[12px] text-zinc-600 transition hover:text-zinc-900"
               >
                 View all
                 <ArrowUpRight className="h-3 w-3" />
@@ -257,7 +401,7 @@ export default function Dashboard() {
           }
         />
         {episodes === null ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="aspect-[9/16]" />
             ))}
@@ -267,20 +411,29 @@ export default function Dashboard() {
             <EmptyState
               icon={<Film className="h-6 w-6" />}
               title="No renders yet"
-              description="Generate your first video to get started. Pick a studio from the sidebar or use Quick Generate above."
+              description="Start in UGC Studio for ads, or AI Drama for episodic shorts."
               action={
-                <Button
-                  variant="primary"
-                  icon={<Sparkles className="h-3.5 w-3.5" />}
-                  onClick={() => navigate("/generate")}
-                >
-                  Create first render
-                </Button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button
+                    variant="primary"
+                    icon={<Wand2 className="h-3.5 w-3.5" />}
+                    onClick={() => navigate(STUDIO_BUILD_PATH)}
+                  >
+                    New UGC ad
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    icon={<Sparkles className="h-3.5 w-3.5" />}
+                    onClick={() => navigate("/drama")}
+                  >
+                    AI Drama
+                  </Button>
+                </div>
               }
             />
           </Card>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
             {episodes.slice(0, 12).map((ep) => (
               <VideoCard key={ep.id} ep={ep} />
             ))}
@@ -288,40 +441,7 @@ export default function Dashboard() {
         )}
       </section>
 
-      {/* Cost breakdown */}
-      {costs && costs.by_provider.length > 0 && (
-        <section>
-          <SectionHeader title="Spend by Provider" />
-          <Card className="p-5">
-            <div className="space-y-3">
-              {costs.by_provider.map((p) => {
-                const pct = (p.cost_usd / costs.total_usd) * 100;
-                return (
-                  <div key={p.provider}>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[12.5px] text-zinc-300 capitalize">
-                        {p.provider}
-                      </span>
-                      <span className="text-[12.5px] text-zinc-400 tnum font-medium">
-                        ${p.cost_usd.toFixed(2)}
-                        <span className="text-zinc-600 ml-2">
-                          {pct.toFixed(1)}%
-                        </span>
-                      </span>
-                    </div>
-                    <div className="h-1 bg-white/[0.04] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-violet-500 to-violet-400 rounded-full"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </Card>
-        </section>
-      )}
+    </AppPage>
     </div>
   );
 }

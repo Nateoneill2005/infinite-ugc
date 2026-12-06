@@ -1,6 +1,7 @@
 /** Caption Styles — browse, preview, and customize subtitle styles for video generation. */
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   CAPTION_STYLES,
   CAPTION_CATEGORIES,
@@ -27,9 +28,10 @@ export default function CaptionStylesPage() {
 
   return (
     <div className="px-6 py-6 max-w-[1200px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Caption Styles
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -38,6 +40,7 @@ export default function CaptionStylesPage() {
           </p>
         </div>
       </div>
+      </BlurFade>
 
       {/* Category filter */}
       <div className="flex items-center gap-1.5 flex-wrap">
@@ -45,8 +48,8 @@ export default function CaptionStylesPage() {
           onClick={() => setFilter("all")}
           className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
             filter === "all"
-              ? "bg-violet-500/20 text-violet-300 ring-1 ring-violet-500/30"
-              : "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.06]"
+              ? "bg-zinc-100 text-zinc-700 ring-1 ring-zinc-300"
+              : "bg-zinc-100 text-zinc-400 hover:bg-zinc-100"
           }`}
         >
           All ({CAPTION_STYLES.length})
@@ -61,8 +64,8 @@ export default function CaptionStylesPage() {
               onClick={() => setFilter(cat.id)}
               className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
                 filter === cat.id
-                  ? "bg-violet-500/20 text-violet-300 ring-1 ring-violet-500/30"
-                  : "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.06]"
+                  ? "bg-zinc-100 text-zinc-700 ring-1 ring-zinc-300"
+                  : "bg-zinc-100 text-zinc-400 hover:bg-zinc-100"
               }`}
             >
               {cat.label} ({count})
@@ -96,14 +99,14 @@ export default function CaptionStylesPage() {
 
                 {/* Category badge */}
                 <div className="absolute top-2 left-2">
-                  <span className="text-[8px] px-1.5 py-0.5 rounded-full bg-black/60 text-zinc-300 font-semibold uppercase tracking-wider">
+                  <span className="text-[8px] px-1.5 py-0.5 rounded-full bg-black/60 text-zinc-700 font-semibold uppercase tracking-wider">
                     {style.category}
                   </span>
                 </div>
 
                 {/* Selection check */}
                 {isSelected && (
-                  <div className="absolute top-2 right-2 p-1 rounded-full bg-violet-500">
+                  <div className="absolute top-2 right-2 p-1 rounded-full bg-zinc-900">
                     <Check className="h-3 w-3 text-white" />
                   </div>
                 )}
@@ -112,7 +115,7 @@ export default function CaptionStylesPage() {
               {/* Info */}
               <div className="p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[12px] font-semibold text-zinc-100">
+                  <h3 className="text-[12px] font-semibold text-zinc-900">
                     {style.label}
                   </h3>
                   <button
@@ -120,7 +123,7 @@ export default function CaptionStylesPage() {
                       e.stopPropagation();
                       handleCopy(style);
                     }}
-                    className="p-1 text-zinc-600 hover:text-zinc-300 transition"
+                    className="p-1 text-zinc-600 hover:text-zinc-700 transition"
                   >
                     <Copy className="h-3 w-3" />
                   </button>
@@ -234,7 +237,7 @@ function CaptionPreview({ style }: { style: CaptionStyle }) {
 
 function Tag({ children }: { children: React.ReactNode }) {
   return (
-    <span className="text-[8px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-500 font-medium">
+    <span className="text-[8px] px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500 font-medium">
       {children}
     </span>
   );
@@ -261,7 +264,7 @@ function DetailRow({
             style={{ backgroundColor: color }}
           />
         )}
-        <span className="text-[11px] text-zinc-300 font-mono">{value}</span>
+        <span className="text-[11px] text-zinc-700 font-mono">{value}</span>
       </div>
     </div>
   );

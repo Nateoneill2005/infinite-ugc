@@ -65,6 +65,29 @@ function enqueue(event: QueuedEvent) {
   ensureFlushTimer();
 }
 
+/** Fire-and-forget product event (usable outside React components). */
+export function trackProductEvent(
+  eventName: string,
+  opts: {
+    type?: string;
+    feature?: string;
+    metadata?: Record<string, unknown>;
+    duration_ms?: number;
+    page?: string;
+  } = {},
+) {
+  enqueue({
+    session_id: getSessionId(),
+    event_type: opts.type ?? "action",
+    event_name: eventName,
+    page: opts.page ?? (typeof window !== "undefined" ? window.location.pathname : ""),
+    feature: opts.feature ?? "",
+    metadata: opts.metadata,
+    duration_ms: opts.duration_ms,
+    created_at: Math.floor(Date.now() / 1000),
+  });
+}
+
 export function useAnalytics() {
   const location = useLocation();
   const pageEnterRef = useRef<number>(Date.now());

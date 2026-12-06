@@ -19,6 +19,7 @@ import {
   Layers,
   Loader2,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   prompts as promptsApi,
   type KbDoc,
@@ -72,9 +73,10 @@ export default function PromptsKB() {
   const [tab, setTab] = useState("docs");
   return (
     <div className="px-6 py-6 max-w-[1300px] mx-auto space-y-6">
+      <BlurFade delay={0.05} inView>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100 flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-violet-400" />
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900 flex items-center gap-2">
+          <BookOpen className="h-5 w-5 text-[#1e40af]" />
           Prompt Knowledge Base
         </h1>
         <p className="text-[13px] text-zinc-500 mt-1">
@@ -82,6 +84,7 @@ export default function PromptsKB() {
           generation pulls from this.
         </p>
       </div>
+      </BlurFade>
 
       <Tabs
         value={tab}
@@ -209,9 +212,9 @@ function TrainingDocsTab() {
       {/* Reader */}
       <Card className="p-0 overflow-hidden min-h-[600px] flex flex-col">
         {selected && (
-          <div className="flex items-center gap-2 px-4 h-11 border-b border-white/[0.06] shrink-0">
+          <div className="flex items-center gap-2 px-4 h-11 border-b border-zinc-200 shrink-0">
             <FileText className="h-3.5 w-3.5 text-zinc-500" />
-            <div className="text-[12.5px] font-medium text-zinc-200 truncate flex-1">
+            <div className="text-[12.5px] font-medium text-zinc-800 truncate flex-1">
               {selected}
             </div>
             <button
@@ -219,7 +222,7 @@ function TrainingDocsTab() {
                 navigator.clipboard.writeText(content);
                 toast({ title: "Doc copied", tone: "emerald" });
               }}
-              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition"
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition"
               title="Copy entire doc"
             >
               <Copy className="h-3 w-3" />
@@ -230,7 +233,7 @@ function TrainingDocsTab() {
           {loadingContent ? (
             <Skeleton className="h-96" />
           ) : (
-            <pre className="text-[12px] leading-relaxed text-zinc-300 whitespace-pre-wrap font-mono text-pretty">
+            <pre className="text-[12px] leading-relaxed text-zinc-700 whitespace-pre-wrap font-mono text-pretty">
               {content}
             </pre>
           )}
@@ -255,8 +258,8 @@ function DocRow({
       className={cn(
         "w-full text-left px-2 py-1.5 rounded-md transition group",
         active
-          ? "bg-violet-500/[0.1] text-violet-100"
-          : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200",
+          ? "bg-zinc-900/[0.1] text-zinc-900"
+          : "text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800",
       )}
     >
       <div className="text-[12px] font-medium truncate">
@@ -335,13 +338,13 @@ function FormatBanksTab() {
             className={cn(
               "relative text-left p-4 rounded-xl ring-1 transition overflow-hidden",
               format === f.id
-                ? "bg-violet-500/[0.08] ring-violet-500/40"
-                : "bg-ink-900/40 hover:bg-ink-900/60 ring-white/[0.06]",
+                ? "bg-zinc-900/[0.08] ring-zinc-400"
+                : "bg-ink-900/40 hover:bg-ink-900/60 ring-zinc-200",
             )}
           >
             {format === f.id && <GridPattern className="opacity-30" />}
             <div className="relative">
-              <div className="text-[13px] font-semibold text-zinc-100">
+              <div className="text-[13px] font-semibold text-zinc-900">
                 {f.label}
               </div>
               <div className="text-[11.5px] text-zinc-500 mt-1 line-clamp-2">
@@ -361,9 +364,9 @@ function FormatBanksTab() {
           </Card>
         ) : (
           <Card className="p-0 overflow-hidden">
-            <div className="px-4 h-11 flex items-center gap-2 border-b border-white/[0.06]">
-              <Layers className="h-3.5 w-3.5 text-violet-400" />
-              <div className="text-[12.5px] font-semibold text-zinc-200">
+            <div className="px-4 h-11 flex items-center gap-2 border-b border-zinc-200">
+              <Layers className="h-3.5 w-3.5 text-[#1e40af]" />
+              <div className="text-[12.5px] font-semibold text-zinc-800">
                 {activeFormat.label} — Slot Banks
               </div>
               <span className="text-[11px] text-zinc-500 ml-1">
@@ -379,7 +382,7 @@ function FormatBanksTab() {
                 Randomize
               </Button>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 divide-x divide-white/[0.04]">
+            <div className="grid grid-cols-1 md:grid-cols-3 divide-x divide-zinc-100">
               <SlotColumn
                 label="Hooks"
                 count={banks.hooks.length}
@@ -408,8 +411,8 @@ function FormatBanksTab() {
         {/* Right: composed prompt panel */}
         <Card className="p-4 sticky top-4 self-start">
           <div className="flex items-center gap-2 mb-3">
-            <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-            <div className="text-[12.5px] font-semibold text-zinc-200">
+            <Sparkles className="h-3.5 w-3.5 text-[#1e40af]" />
+            <div className="text-[12.5px] font-semibold text-zinc-800">
               Composed prompt
             </div>
           </div>
@@ -417,7 +420,7 @@ function FormatBanksTab() {
             Pick a hook, setting, and CTA to build a slot-filled prompt.
           </div>
           {composed ? (
-            <pre className="text-[12px] leading-relaxed text-zinc-200 whitespace-pre-wrap p-3 rounded-lg bg-black/30 ring-1 ring-inset ring-white/[0.04] font-mono">
+            <pre className="text-[12px] leading-relaxed text-zinc-800 whitespace-pre-wrap p-3 rounded-lg bg-black/30 ring-1 ring-inset ring-white/[0.04] font-mono">
               {composed}
             </pre>
           ) : (
@@ -446,7 +449,7 @@ function FormatBanksTab() {
                   setSetting(null);
                   setCta(null);
                 }}
-                className="text-[11px] text-zinc-500 hover:text-zinc-200 transition"
+                className="text-[11px] text-zinc-500 hover:text-zinc-800 transition"
               >
                 Clear
               </button>
@@ -506,8 +509,8 @@ function SlotColumn({
               className={cn(
                 "w-full text-left p-2 rounded-md text-[11.5px] leading-snug transition",
                 value === it
-                  ? "bg-violet-500/[0.12] text-violet-100 ring-1 ring-inset ring-violet-500/30"
-                  : "text-zinc-300 hover:bg-white/[0.04]",
+                  ? "bg-zinc-900/[0.12] text-zinc-900 ring-1 ring-inset ring-zinc-300"
+                  : "text-zinc-700 hover:bg-zinc-100",
               )}
             >
               {it}

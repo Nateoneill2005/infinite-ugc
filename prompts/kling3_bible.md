@@ -1,4 +1,4 @@
-﻿1KLING 3.0 — ULTIMATE UGC PROMPTING & PRODUCTION BIBLE
+1KLING 3.0 — ULTIMATE UGC PROMPTING & PRODUCTION BIBLE
 
 
 0The complete playbook for creating hyper-realistic AI UGC videos using Kling 3.0, HiggsField UI, and supporting tools. Covers prompt engineering, multi-shot workflows, extending clips to 60+ seconds, product demos, app showcases, and fixing common AI artifacts. Compiled from official Kling docs, fal.ai guides, community forums, Twitter/X creators, and hands-on testing.
@@ -53,7 +53,7 @@ Stronger Character Consistency: Element and subject consistency is dramatically 
 OmniEdit: Generative fill, relight scenes, swap objects, reframe compositions, or clean up footage while preserving original motion.
 
 
-Reference Images: Upload images and reference them directly in prompts using ugc adrian female 1
+Reference Images: Upload images and reference them directly in prompts using ugc subject female 1
 2PART 2: THE UGC PROMPT FORMULA (CONSTRAINT SANDWICH METHOD)
 0The most effective prompting method for Kling 3.0 is the Constraint Sandwich, developed by the AI video community. This is your go-to formula for every UGC video.
 
@@ -685,7 +685,7 @@ The API approach allows you to:
 
 
 @amineobeidat — Amine Obeidat, UGC Marketing, Founder of @cfnstudio, 100M+ views for YC companies
-@ugcmaxxr — Nate O’Neill, “AI Emperor” / COO of @ugcmaxxing (follows you)
+@ugcmaxxr — Nate O’Neill, “AI Emperor” / COO of @infiniteugc (follows you)
 @alex.prompt (TikTok) — AI UGC and Kling Motion Control tutorials, 119K+ views
 Roboverse (YouTube) — “Create Realistic AI UGC Ads from Viral Videos with Kling 3.0” (23K+ views)
 ElevenLabs (YouTube) — “How to Make Viral AI UGC Ads in 2026” (94K+ views) — covers the full Nano Banana Pro + Kling + ElevenLabs workflow

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import traceback
 import uuid
@@ -21,6 +22,94 @@ import database as db
 logger = logging.getLogger(__name__)
 
 OUTPUT_DIR = Path(__file__).parent / "data" / "pipeline_outputs"
+
+# ── Run cancellation registry ─────────────────────────────────
+
+_cancel_events: dict[int, threading.Event] = {}
+
+
+def register_run_cancel(run_id: int) -> threading.Event:
+    ev = threading.Event()
+    _cancel_events[run_id] = ev
+    return ev
+
+
+def cancel_pipeline_run(run_id: int) -> bool:
+    ev = _cancel_events.get(run_id)
+    if ev:
+        ev.set()
+        db.update_pipeline_run(run_id, status="cancelled")
+        return True
+    run = db.get_pipeline_run(run_id)
+    if run and run.get("status") == "running":
+        db.update_pipeline_run(run_id, status="cancelled")
+        return True
+    return False
+
+
+def cleanup_run_cancel(run_id: int) -> None:
+    _cancel_events.pop(run_id, None)
+
+
+def cancel_flag_for(run_id: int) -> Callable[[], bool]:
+    ev = _cancel_events.get(run_id)
+    if ev:
+        return ev.is_set
+    return lambda: False
+
+_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def _media_type_for_path(path: str) -> str:
+    ext = Path(path.split("?")[0]).suffix.lower()
+    return "video" if ext in _VIDEO_EXTS else "image"
+
+
+def _media_url_for_path(path: str, run_id: int) -> str | None:
+    if not path:
+        return None
+    if path.startswith("http://") or path.startswith("https://") or path.startswith("/api/"):
+        return path
+    p = Path(path)
+    if not p.exists():
+        return None
+    run_root = (OUTPUT_DIR / f"run_{run_id}").resolve()
+    try:
+        rel = p.resolve().relative_to(run_root)
+    except ValueError:
+        return None
+    return f"/api/pipeline_runs/{run_id}/media/{rel.as_posix()}"
+
+
+def _preview_from_outputs(kind: str, outputs: dict, run_id: int) -> dict | None:
+    if not outputs:
+        return None
+    priority_keys = {
+        "video_gen": ["video"],
+        "image_gen": ["image"],
+        "assembly": ["final_video"],
+        "export": ["file"],
+        "character_ref": ["ref_image"],
+        "actor_pick": ["ref_image"],
+        "image_upload": ["image"],
+        "lut_filter": ["video"],
+        "lip_sync": ["video"],
+    }
+    for key in priority_keys.get(kind, list(outputs.keys())):
+        val = outputs.get(key)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            for item in val:
+                url = _media_url_for_path(str(item), run_id) if item else None
+                if url:
+                    return {"type": _media_type_for_path(url), "url": url}
+            continue
+        url = _media_url_for_path(str(val), run_id)
+        if url:
+            return {"type": _media_type_for_path(url), "url": url}
+    return None
 
 # ── Status constants ──────────────────────────────────────────
 
@@ -73,6 +162,150 @@ def build_input_map(edges: list[dict]) -> dict[str, list[dict]]:
     return result
 
 
+def downstream_nodes(start_id: str, edges: list[dict], node_ids: set[str]) -> set[str]:
+    """All nodes reachable forward from start_id (inclusive)."""
+    adj: dict[str, list[str]] = defaultdict(list)
+    for e in edges:
+        if e["source"] in node_ids and e["target"] in node_ids:
+            adj[e["source"]].append(e["target"])
+    result: set[str] = set()
+    queue = deque([start_id])
+    while queue:
+        nid = queue.popleft()
+        if nid in result or nid not in node_ids:
+            continue
+        result.add(nid)
+        for child in adj.get(nid, []):
+            queue.append(child)
+    return result
+
+
+NODE_COST_USD: dict[str, tuple[float, float, float, float]] = {
+    "script_gen": (0.03, 0.08, 0.3, 1.0),
+    "character_ref": (0.10, 0.25, 0.5, 2.0),
+    "image_gen": (0.08, 0.20, 0.5, 2.0),
+    "video_gen": (0.60, 1.50, 1.0, 4.0),
+    "tts": (0.03, 0.10, 0.2, 0.5),
+    "lip_sync": (0.35, 0.80, 1.0, 3.0),
+    "caption_gen": (0.01, 0.05, 0.2, 1.0),
+    "music": (0.02, 0.05, 0.3, 1.0),
+    "lut_filter": (0.0, 0.02, 0.1, 0.5),
+    "assembly": (0.0, 0.02, 0.2, 1.0),
+    "export": (0.0, 0.0, 0.1, 0.3),
+}
+
+
+def _node_kind(node: dict) -> str:
+    return node.get("type") or node.get("data", {}).get("kind", "")
+
+
+def _has_media_params(params: dict) -> bool:
+    return bool(params.get("server_path") or params.get("url") or params.get("preview_url"))
+
+
+def validate_graph(graph: dict) -> dict:
+    """Validate graph before execution. Returns {valid, errors, warnings}."""
+    nodes = graph.get("nodes", [])
+    edges = graph.get("edges", [])
+    errors: list[dict] = []
+    warnings: list[dict] = []
+
+    if not nodes:
+        errors.append({"node_id": "", "kind": "", "message": "Graph has no nodes"})
+        return {"valid": False, "errors": errors, "warnings": warnings}
+
+    node_ids = {n["id"] for n in nodes}
+    try:
+        topological_sort(nodes, edges)
+    except ValueError:
+        errors.append({"node_id": "", "kind": "", "message": "Graph contains a cycle"})
+
+    input_edges: dict[str, int] = defaultdict(int)
+    for e in edges:
+        key = f"{e['target']}:{e.get('targetHandle', '')}"
+        input_edges[key] += 1
+
+    # Minimal port requirements (mirrors frontend NODE_REGISTRY required flags)
+    required_ports: dict[str, list[tuple[str, str]]] = {
+        "script_gen": [("concept", "Concept")],
+        "character_ref": [("description", "Description")],
+        "image_gen": [("prompt", "Prompt")],
+        "video_gen": [("start_frame", "Start Frame"), ("motion_prompt", "Motion Prompt")],
+        "tts": [("text", "Script")],
+        "caption_gen": [("audio", "Audio")],
+        "lut_filter": [("video", "Video")],
+        "scene_splitter": [("scenes", "Scenes")],
+        "assembly": [("video", "Video")],
+        "export": [("video", "Video")],
+        "lip_sync": [("video", "Video")],
+    }
+
+    for n in nodes:
+        nid = n["id"]
+        kind = _node_kind(n)
+        params = n.get("data", {}).get("params", {})
+
+        if kind == "actor_pick" and not _has_media_params(params):
+            errors.append({
+                "node_id": nid, "kind": kind,
+                "message": "Actor / Face node needs a cast character or uploaded photo",
+            })
+        if kind == "image_upload" and not _has_media_params(params):
+            warnings.append({
+                "node_id": nid, "kind": kind,
+                "message": "Image upload has no image set",
+            })
+        if kind == "text_input" and not str(params.get("value", "")).strip():
+            warnings.append({
+                "node_id": nid, "kind": kind,
+                "message": "Text input is empty",
+            })
+
+        for port_id, label in required_ports.get(kind, []):
+            key = f"{nid}:{port_id}"
+            if input_edges.get(key, 0) == 0:
+                errors.append({
+                    "node_id": nid, "kind": kind,
+                    "message": f"Missing required input: {label}",
+                })
+
+    if not any(_node_kind(n) == "export" for n in nodes):
+        warnings.append({
+            "node_id": "", "kind": "export",
+            "message": "No Export node — final output may not be saved",
+        })
+
+    return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
+
+
+def estimate_graph(graph: dict) -> dict:
+    """Rough USD + time estimate for a pipeline graph."""
+    nodes = graph.get("nodes", [])
+    cost_min = cost_max = 0.0
+    t_min = t_max = 0.0
+    exports = 0
+    for n in nodes:
+        kind = _node_kind(n)
+        c = NODE_COST_USD.get(kind)
+        if not c:
+            continue
+        cost_min += c[0]
+        cost_max += c[1]
+        t_min += c[2]
+        t_max += c[3]
+        if kind == "export":
+            exports += 1
+    return {
+        "cost_usd_min": round(cost_min, 2),
+        "cost_usd_max": round(cost_max, 2),
+        "cost_label": f"~${cost_min:.2f}–${cost_max:.2f}" if cost_min != cost_max else f"~${cost_min:.2f}",
+        "minutes_min": round(t_min),
+        "minutes_max": round(t_max),
+        "time_label": f"~{int(t_min)}–{int(t_max)} min" if t_min != t_max else f"~{int(t_min)} min",
+        "video_outputs": max(exports, 1),
+    }
+
+
 # ── Node executors ────────────────────────────────────────────
 # Each executor receives (params, inputs_data, run_dir, log) and returns
 # a dict of output_port_id → value.
@@ -84,10 +317,39 @@ def _exec_text_input(params: dict, inputs: dict, run_dir: Path,
 
 def _exec_image_upload(params: dict, inputs: dict, run_dir: Path,
                        log: Callable) -> dict:
+    server_path = params.get("server_path", "")
+    if server_path:
+        p = Path(server_path)
+        if p.exists():
+            log("image_upload", f"Using uploaded image: {p.name}")
+            return {"image": str(p)}
     url = params.get("url", "")
     if url:
         return {"image": url}
+    preview_url = params.get("preview_url", "")
+    if preview_url:
+        return {"image": preview_url}
     return {"image": None}
+
+
+def _exec_actor_pick(params: dict, inputs: dict, run_dir: Path,
+                     log: Callable) -> dict:
+    label = params.get("label") or "Actor"
+    server_path = params.get("server_path", "")
+    voice_id = params.get("voice_id", "")
+
+    if server_path:
+        p = Path(server_path)
+        if p.exists():
+            log("actor_pick", f"Using actor ref: {label} ({p.name})")
+            return {"ref_image": str(p), "voice_id": voice_id or ""}
+
+    url = params.get("url", "") or params.get("preview_url", "")
+    if url:
+        log("actor_pick", f"Using actor ref URL: {label}")
+        return {"ref_image": url, "voice_id": voice_id or ""}
+
+    raise ValueError("Actor / Face node requires a cast character, library actor, or uploaded photo")
 
 
 def _exec_audio_upload(params: dict, inputs: dict, run_dir: Path,
@@ -144,7 +406,7 @@ def _exec_script_gen(params: dict, inputs: dict, run_dir: Path,
 def _exec_character_ref(params: dict, inputs: dict, run_dir: Path,
                         log: Callable) -> dict:
     description = inputs.get("description", "")
-    model = params.get("model", "flux_kontext")
+    model = params.get("model", "gpt_image_2")
     style = params.get("style", "realistic")
 
     if not description:
@@ -175,7 +437,7 @@ def _exec_image_gen(params: dict, inputs: dict, run_dir: Path,
     prompt = inputs.get("prompt", "")
     scenes = inputs.get("scenes")
     ref_image = inputs.get("ref_image")
-    model = params.get("model", "flux_kontext")
+    model = params.get("model", "gpt_image_2")
     batch_per_scene = params.get("batch_per_scene", True)
     width = int(params.get("width", 720))
     height = int(params.get("height", 1280))
@@ -248,6 +510,7 @@ def _exec_video_gen(params: dict, inputs: dict, run_dir: Path,
                     prompt=prompt,
                     out_path=out_path,
                     duration=duration,
+                    aspect="9:16",
                     generate_audio=generate_audio,
                 )
                 videos.append(str(out_path))
@@ -267,7 +530,7 @@ def _exec_video_gen(params: dict, inputs: dict, run_dir: Path,
             img = Path(start_frame) if isinstance(start_frame, str) else start_frame
             kling_v3_i2v(
                 start_img=img, prompt=motion_prompt, out_path=out_path,
-                duration=duration, generate_audio=generate_audio,
+                duration=duration, aspect="9:16", generate_audio=generate_audio,
             )
             return {
                 "video": str(out_path),
@@ -391,6 +654,45 @@ def _exec_lut_filter(params: dict, inputs: dict, run_dir: Path,
     return {"video": video}
 
 
+def _exec_lip_sync(params: dict, inputs: dict, run_dir: Path,
+                   log: Callable) -> dict:
+    video = inputs.get("video")
+    audio = inputs.get("audio")
+    passthrough = bool(params.get("passthrough_without_audio", True))
+
+    if not video:
+        raise ValueError("Lip sync requires a video input")
+
+    if not audio:
+        if passthrough:
+            log("lip_sync", "No separate audio — passing video through")
+            return {"video": video, "audio": None}
+        raise ValueError("Lip sync requires an audio track")
+
+    sync_dir = run_dir / "lip_sync"
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    out_path = sync_dir / f"synced_{uuid.uuid4().hex[:8]}.mp4"
+
+    vid_path = Path(video) if isinstance(video, str) else video
+    aud_path = Path(audio) if isinstance(audio, str) else audio
+
+    if not vid_path.exists():
+        raise ValueError(f"Video not found: {vid_path}")
+    if not aud_path.exists():
+        log("lip_sync", f"Audio path missing ({aud_path}) — passing video through")
+        return {"video": str(vid_path), "audio": str(aud_path) if aud_path else None}
+
+    log("lip_sync", "Running Kling lip sync...")
+    try:
+        from pipeline import kling_lip_sync
+        kling_lip_sync(vid_path, aud_path, out_path)
+        log("lip_sync", f"Synced: {out_path.name}")
+        return {"video": str(out_path), "audio": str(aud_path)}
+    except Exception as exc:
+        log("lip_sync", f"Lip sync failed: {exc} — returning original video")
+        return {"video": str(vid_path), "audio": str(aud_path)}
+
+
 def _exec_scene_splitter(params: dict, inputs: dict, run_dir: Path,
                          log: Callable) -> dict:
     scenes = inputs.get("scenes", [])
@@ -471,6 +773,7 @@ NODE_EXECUTORS: dict[str, Callable] = {
     "text_input": _exec_text_input,
     "image_upload": _exec_image_upload,
     "audio_upload": _exec_audio_upload,
+    "actor_pick": _exec_actor_pick,
     "script_gen": _exec_script_gen,
     "character_ref": _exec_character_ref,
     "image_gen": _exec_image_gen,
@@ -479,6 +782,7 @@ NODE_EXECUTORS: dict[str, Callable] = {
     "caption_gen": _exec_caption_gen,
     "music": _exec_music,
     "lut_filter": _exec_lut_filter,
+    "lip_sync": _exec_lip_sync,
     "scene_splitter": _exec_scene_splitter,
     "assembly": _exec_assembly,
     "export": _exec_export,
@@ -492,6 +796,8 @@ def execute_pipeline(
     graph: dict,
     on_progress: Callable[[dict], None] | None = None,
     cancel_flag: Callable[[], bool] | None = None,
+    cached_outputs: dict[str, dict] | None = None,
+    run_from_node: str | None = None,
 ) -> dict:
     """Execute a pipeline graph. Updates DB run record as it progresses.
 
@@ -500,6 +806,8 @@ def execute_pipeline(
         graph: {nodes: [...], edges: [...]}
         on_progress: callback(progress_dict) for SSE streaming
         cancel_flag: callable returning True to abort
+        cached_outputs: reuse outputs from a prior run (partial re-execution)
+        run_from_node: re-run this node and all downstream nodes only
 
     Returns:
         Final result dict with per-node outputs.
@@ -515,11 +823,18 @@ def execute_pipeline(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     node_map = {n["id"]: n for n in nodes}
+    node_ids = set(node_map.keys())
     order = topological_sort(nodes, edges)
     input_map = build_input_map(edges)
+    cache = cached_outputs or {}
+
+    rerun_set: set[str] | None = None
+    if run_from_node and run_from_node in node_ids:
+        rerun_set = downstream_nodes(run_from_node, edges, node_ids)
 
     node_outputs: dict[str, dict] = {}
     node_status: dict[str, str] = {nid: STATUS_PENDING for nid in order}
+    node_previews: dict[str, dict] = {}
     node_logs: dict[str, list[str]] = defaultdict(list)
     started_at = time.time()
 
@@ -527,6 +842,7 @@ def execute_pipeline(
         progress = {
             "node_status": node_status,
             "node_logs": {k: v[-5:] for k, v in node_logs.items()},
+            "node_previews": node_previews,
             "elapsed_s": round(time.time() - started_at, 1),
         }
         db.update_pipeline_run(run_id, progress=progress)
@@ -544,8 +860,22 @@ def execute_pipeline(
                 _emit()
                 return {"outputs": node_outputs, "cancelled": True}
 
+            if rerun_set is not None and nid not in rerun_set:
+                if nid in cache:
+                    node_outputs[nid] = cache[nid]
+                    preview = _preview_from_outputs(_node_kind(node_map[nid]), cache[nid], run_id)
+                    if preview:
+                        node_previews[nid] = preview
+                    node_status[nid] = STATUS_DONE
+                    node_logs[nid].append("Reused cached output")
+                else:
+                    node_status[nid] = STATUS_SKIPPED
+                    node_logs[nid].append("Skipped (upstream cache missing)")
+                _emit()
+                continue
+
             node = node_map[nid]
-            kind = node.get("type") or node.get("data", {}).get("kind", "")
+            kind = _node_kind(node)
             params = node.get("data", {}).get("params", {})
 
             executor = NODE_EXECUTORS.get(kind)
@@ -575,6 +905,9 @@ def execute_pipeline(
                 outputs = executor(params, resolved_inputs, run_dir, log_fn)
                 elapsed = round(time.time() - t0, 1)
                 node_outputs[nid] = outputs or {}
+                preview = _preview_from_outputs(kind, node_outputs[nid], run_id)
+                if preview:
+                    node_previews[nid] = preview
                 node_status[nid] = STATUS_DONE
                 node_logs[nid].append(f"Done in {elapsed}s")
             except Exception as exc:
@@ -603,9 +936,12 @@ def execute_pipeline(
         final_progress = {
             "node_status": node_status,
             "node_logs": {k: v[-5:] for k, v in node_logs.items()},
+            "node_previews": node_previews,
             "elapsed_s": round(time.time() - started_at, 1),
             "error": str(exc),
         }
         if on_progress:
             on_progress(final_progress)
         raise
+    finally:
+        cleanup_run_cancel(run_id)

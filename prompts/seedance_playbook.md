@@ -1,7 +1,7 @@
 # Seedance 2.0 UGC Playbook: Improvement Recommendations
 
 **Based on research across Reddit, Twitter/X, YouTube, and creator communities**
-*Compiled April 2026 for Adrian Solarz / localhost*
+*Seedance prompt playbook.*
 
 ---
 
@@ -56,7 +56,7 @@ Your playbook is Seedance-only, but creators are using multiple tools and want t
 | High-volume batch production | Kling 3.0 | Speed + consistency at scale |
 | Budget/free option | Wan (Alibaba) | Open-source, run locally with GPU |
 
-The playbook doesn't need to be comprehensive about every tool, but acknowledging the landscape positions localhost as a trusted resource rather than a single-tool shill.
+The playbook doesn't need to be comprehensive about every tool, but acknowledging the landscape positions infiniteugc.io as a trusted resource rather than a single-tool shill.
 
 ---
 

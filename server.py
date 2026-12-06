@@ -26,7 +26,7 @@ import secrets
 
 import database as db
 import auth
-import growth as _growth
+import keys as byok
 from auth import require_auth, set_current_user
 from cantina import clone_voice_from_cantina, fetch_cantina_image_only
 try:
@@ -72,8 +72,7 @@ OUTPUT_DIR = _env_path("OUTPUT_DIR", DATA_DIR / "output")
 WORK_DIR = _env_path("WORK_DIR", DATA_DIR / "work")
 SCENE_FRAMES_DIR = _env_path("SCENE_FRAMES_DIR", DATA_DIR / "scene_frames")
 OPERATOR_ATTACH_DIR = UPLOAD_DIR / "operator"
-GROWTH_SCREENSHOT_DIR = UPLOAD_DIR / "growth_screenshots"
-for d in (UPLOAD_DIR, OUTPUT_DIR, WORK_DIR, SCENE_FRAMES_DIR, OPERATOR_ATTACH_DIR, GROWTH_SCREENSHOT_DIR):
+for d in (UPLOAD_DIR, OUTPUT_DIR, WORK_DIR, SCENE_FRAMES_DIR, OPERATOR_ATTACH_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 def _db_store_path(p: str | Path | None) -> str | None:
@@ -121,6 +120,21 @@ def _persist_episode_output(eid: int, out_path: Path | str) -> str:
     return stored
 
 
+def _ensure_avatar_local(filename: str) -> Path | None:
+    """Rehydrate user/upload avatar from Supabase when missing on ephemeral disk."""
+    safe = Path(filename).name
+    if safe != filename or ".." in filename or not safe:
+        return None
+    if (AVATARS_DIR / safe).is_file():
+        return AVATARS_DIR / safe
+    try:
+        import storage as st
+        return st.ensure_local_avatar(safe)
+    except Exception as exc:
+        logger.warning("avatar.rehydrate_failed file=%s err=%s", safe, str(exc)[:200])
+        return None
+
+
 def _resolve_avatar_filepath(filename: str) -> Path | None:
     """Resolve user/upload avatar or built-in library image path."""
     safe = Path(filename).name
@@ -129,6 +143,9 @@ def _resolve_avatar_filepath(filename: str) -> Path | None:
     root_path = AVATARS_DIR / safe
     if root_path.is_file():
         return root_path
+    rehydrated = _ensure_avatar_local(safe)
+    if rehydrated:
+        return rehydrated
     try:
         import builtin_actors as _ba
         return _ba.resolve_builtin_avatar_path(safe)
@@ -157,13 +174,8 @@ def _save_avatar_file(filename: str, data: bytes, content_type: str) -> dict:
         logger.warning("avatar.supabase_upload_failed file=%s err=%s", filename, str(exc)[:200])
     return out
 
-GROWTH_ADMIN_PASSWORD = (os.environ.get("GROWTH_ADMIN_PASSWORD") or "").strip()
-_GROWTH_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
-_GROWTH_SCREENSHOT_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
-_growth_login_fails: dict[str, list[float]] = {}
 
-app = Flask(__name__, template_folder=str(ROOT / "templates"),
-            static_folder=str(ROOT / "static"))
+app = Flask(__name__, template_folder=str(ROOT / "templates"), static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB upload cap
 
 CORS(app, origins=build_cors_origins(), supports_credentials=True)
@@ -180,6 +192,12 @@ try:
     storage_mod.init_storage()
 except Exception as _storage_err:
     print(f"[WARN] Storage init failed: {_storage_err}")
+
+try:
+    import builtin_actors as _builtin_actors_mod
+    _builtin_actors_mod.ensure_builtin_library()
+except Exception as _builtin_err:
+    print(f"[WARN] Built-in actor library init failed: {_builtin_err}")
 
 # ── Seed admin user (dev only — uses env vars) ──────────────────
 _SEED_EMAIL = os.environ.get("SEED_ADMIN_EMAIL", "")
@@ -216,10 +234,13 @@ def api_broll_text_overlay_run():
     video = request.files.get("video")
     text = (request.form.get("text") or "").strip()
     position = (request.form.get("position") or "bottom").strip()
+    style = (request.form.get("style") or "snapchat").strip()
     if not video or not text:
         return jsonify({"error": "video and text are required"}), 400
     if position not in {"top", "center", "bottom"}:
         position = "bottom"
+    if style not in {"bold", "snapchat"}:
+        style = "snapchat"
 
     work_root = Path(__file__).parent / "data" / "output" / "broll_text_overlay"
     work_root.mkdir(parents=True, exist_ok=True)
@@ -234,6 +255,7 @@ def api_broll_text_overlay_run():
         work_dir=work_root,
         text=text,
         position=position,
+        style=style,
     )
     return jsonify({"jobId": job_id, "status": "queued"})
 
@@ -287,11 +309,16 @@ def api_health():
         sp = spotify_access_status()
     except Exception:
         sp = {}
-    skill_paths = (
-        Path(__file__).resolve().parent / ".cursor" / "skills" / "seedance-ugc-prompts" / "SKILL.md",
-        Path(__file__).resolve().parent / "new skill" / "SKILL.md",
-    )
-    seedance_skill = any(p.is_file() for p in skill_paths)
+    try:
+        from seedance_skill_loader import skill_file_path
+
+        seedance_skill = skill_file_path() is not None
+    except Exception:
+        skill_paths = (
+            Path(__file__).resolve().parent / ".cursor" / "skills" / "seedance-ugc-prompts" / "SKILL.md",
+            Path(__file__).resolve().parent / "new skill" / "SKILL.md",
+        )
+        seedance_skill = any(p.is_file() for p in skill_paths)
     db_status = db.check_db_connection()
     try:
         import storage as st
@@ -321,7 +348,7 @@ def api_health():
         },
         "llm": {
             "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "openai": bool(os.environ.get("OPENAI_API_KEY")),
+            "openai": bool(byok.get("OPENAI_API_KEY")),
             "gemini": bool(os.environ.get("GEMINI_API_KEY")),
             "gemini_model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
         },
@@ -385,9 +412,9 @@ _AUTH_SKIP = frozenset({
     "/api/billing/webhook",
     "/api/billing/plans",
     "/api/health",
+    "/api/broll/health",
     "/api/platform/status",
     "/api/public/whitelabel",
-    "/api/admin/growth/login",
     "/api/avatars/builtin",
 })
 _INTERNAL_SECRET = (os.environ.get("INTERNAL_SECRET") or "").strip()
@@ -531,883 +558,161 @@ def _internal_headers(user_id: int = 0) -> dict:
     return {"X-Internal": _INTERNAL_SECRET, "X-User-Id": str(user_id)}
 
 
-def _resolve_dev_bypass_user() -> dict | None:
-    """Dev-only user for localhost auth bypass (seed admin or id=1)."""
-    if _SEED_EMAIL:
-        u = db.get_user_by_email(_SEED_EMAIL)
-        if u:
-            return u
-    return db.get_user(1)
+# ── Instance identity ────────────────────────────────────────────
+# Self-hosted release: no accounts, sessions, JWTs or passwords. Every
+# request runs as one local instance user, created on first boot.
 
-
-def _apply_dev_bypass_user() -> bool:
-    user = _resolve_dev_bypass_user()
-    if not user:
-        return False
-    g.user_id = user["id"]
-    g.user_email = user.get("email", "")
-    set_current_user(user["id"])
-    return True
-
-
-def _auth_cookie_secure() -> bool:
-    """True when the client connection is HTTPS (direct or via proxy)."""
-    if os.environ.get("HTTPS") == "1":
-        return True
-    return request.headers.get("X-Forwarded-Proto", "").lower() == "https"
-
-
-def _auth_cookie_domain() -> str | None:
-    """Share refresh cookie across apex + www on infiniteugc.io."""
-    host = (request.host or "").split(":")[0].lower()
-    if host.endswith("infiniteugc.io"):
-        return ".infiniteugc.io"
-    return None
-
-
-def _auth_cookie_kwargs() -> dict:
-    return {
-        "httponly": True,
-        "samesite": "Lax",
-        "path": "/",
-        "secure": _auth_cookie_secure(),
-        "domain": _auth_cookie_domain(),
-    }
-
-
-def _auth_token_response(access: str, refresh: str, user: dict, status: int = 200):
-    """JSON tokens + httpOnly refresh cookie (same-site when proxied via Vercel)."""
-    safe_user = {k: v for k, v in user.items() if k != "password_hash"}
-    resp = jsonify({"token": access, "refresh_token": refresh, "user": safe_user})
-    resp.set_cookie(auth.REFRESH_COOKIE, refresh, max_age=auth.REFRESH_TOKEN_TTL, **_auth_cookie_kwargs())
-    return resp, status
-
-
-@app.before_request
-def _require_auth_global():
-    """Validate JWT for all /api/ routes except auth endpoints."""
-    # Browsers send OPTIONS without Authorization; blocking breaks CORS preflight.
-    if request.method == "OPTIONS":
-        return None
-    path = request.path.rstrip("/") if request.path != "/" else request.path
-    if path == "/api/internal/cron/tick":
-        expected = (os.environ.get("CRON_SECRET") or "").strip()
-        if expected:
-            provided = (
-                request.headers.get("X-Cron-Secret")
-                or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-            )
-            if provided == expected:
-                return None
-        return jsonify({"error": "Forbidden"}), 403
-    if path.startswith("/api/research/ingest/"):
-        parts = path.rstrip("/").split("/")
-        if len(parts) >= 5 and request.method == "POST":
-            try:
-                cid = int(parts[4])
-            except ValueError:
-                return jsonify({"error": "Invalid client id"}), 400
-            api_key = (request.headers.get("X-API-Key") or "").strip()
-            if not api_key:
-                return jsonify({"error": "X-API-Key required"}), 401
-            client = db.get_client_for_ingest(cid, api_key)
-            if not client:
-                return jsonify({"error": "Invalid client ID or API key"}), 401
-            uid = int(client.get("user_id") or 0)
-            g.user_id = uid
-            g.user_email = ""
-            g.brand_client_id = cid
-            set_current_user(uid)
-            return None
-        return jsonify({"error": "Method not allowed"}), 405
-    if not path.startswith("/api/") or path in _AUTH_SKIP:
-        # B-roll proxy routes require the same JWT as /api/
-        if not (
-            path.startswith("/broll-api")
-            or path.startswith("/broll-storage")
-        ):
-            return None
-    # Built-in actor thumbnails are a public read-only catalog (Pinterest-curated seed library).
-    if path.startswith("/api/avatars/img/bi_"):
-        return None
-    # Growth post-claims admin (password gate, separate from user JWT)
-    _growth_admin_paths = (
-        path.startswith("/api/admin/growth/") and path != "/api/admin/growth/login"
-    ) or path.startswith("/api/growth/social-refund/screenshot/")
-    if _growth_admin_paths and _growth_admin_token_valid():
-        g.growth_admin = True
-        g.user_id = 0
-        g.user_email = ""
-        set_current_user(0)
-        return None
-    # Internal server-to-server calls carry shared secret + user_id
-    if request.headers.get("X-Internal") == _INTERNAL_SECRET:
-        uid = int(request.headers.get("X-User-Id", "0"))
-        g.user_id = uid
-        g.user_email = ""
-        set_current_user(uid)
-        return None
-    if auth.dev_auth_bypass_enabled() and _apply_dev_bypass_user():
-        return None
-    token_raw = auth.request_bearer_token()
-    src = auth.token_source()
-    if not token_raw:
-        if path.endswith("/stream") or "/episodes/" in path:
-            logger.warning(
-                "auth_failed path=%s reason=missing auth_source=none",
-                path,
-            )
-        return jsonify({"error": "Authorization required"}), 401
-    payload, auth_err = auth.validate_access_token(token_raw)
-    if auth_err:
-        if path.endswith("/stream") or "/episodes/" in path:
-            logger.warning(
-                "auth_failed path=%s reason=%s auth_source=%s",
-                path, auth_err, src or "unknown",
-            )
-        if auth_err == "expired":
-            return jsonify({"error": "Token expired"}), 401
-        if auth_err == "invalid_type":
-            return jsonify({"error": "Invalid token type"}), 401
-        return jsonify({"error": "Invalid token"}), 401
-    g.user_id = payload["sub"]
-    g.user_email = payload.get("email", "")
-    set_current_user(payload["sub"])
-    return None
-
-
-# ── RBAC role enforcement ─────────────────────────────────────────
+LOCAL_USER_EMAIL = os.environ.get("INSTANCE_USER_EMAIL", "owner@localhost")
+LOCAL_USER_NAME = os.environ.get("INSTANCE_USER_NAME", "Local Owner")
 
 ROLE_HIERARCHY = {"viewer": 0, "editor": 1, "reviewer": 2, "admin": 3}
 
 
-def require_role(min_role: str):
-    """Decorator: reject if user's effective role is below min_role."""
-    from functools import wraps
+def _ensure_local_user() -> int:
+    """Return the instance user id, creating the row once if needed."""
+    row = db.get_user(1)
+    if row:
+        return int(row["id"])
+    row = db.get_user_by_email(LOCAL_USER_EMAIL)
+    if row:
+        return int(row["id"])
+    uid = db.create_user(LOCAL_USER_EMAIL, "", LOCAL_USER_NAME)
+    try:
+        db.ensure_credits_row(uid)
+    except Exception:
+        pass
+    return int(uid)
 
+
+def _bind_local_user() -> int:
+    uid = _ensure_local_user()
+    g.user_id = uid
+    g.user_email = LOCAL_USER_EMAIL
+    set_current_user(uid)
+    return uid
+
+
+def require_role(min_role: str):
+    """The instance owner holds every role; kept for route compatibility."""
     def decorator(f):
-        @wraps(f)
-        def wrapper(*args, **kwargs):
-            user_role = db.get_user_role(g.user_id)
-            if ROLE_HIERARCHY.get(user_role, 0) < ROLE_HIERARCHY.get(min_role, 99):
-                return jsonify({"error": f"Requires {min_role} role"}), 403
-            return f(*args, **kwargs)
-        return wrapper
+        return f
     return decorator
 
 
 def _is_superadmin() -> bool:
-    """Check if current user is a platform super-admin."""
-    import admin_control as _ac
-    email = getattr(g, "user_email", "")
-    if not email:
-        with db.conn() as c:
-            user = c.execute("SELECT email FROM users WHERE id=?",
-                             (g.user_id,)).fetchone()
-            email = user["email"] if user else ""
-    return _ac.is_superadmin(g.user_id, email)
+    """The single instance user is the owner."""
+    return True
 
 
 def require_superadmin(f):
-    """Decorator: reject if user is not a platform super-admin."""
-    from functools import wraps
-    @wraps(f)
-    def wrapper(*args, **kwargs):
-        if not _is_superadmin():
-            return jsonify({"error": "Super-admin access required"}), 403
-        return f(*args, **kwargs)
-    return wrapper
+    return f
 
 
 def _maintenance_blocks_request() -> tuple[bool, str]:
-    """Return (blocked, message) when platform maintenance is on (non-admins)."""
-    if _is_superadmin():
-        return False, ""
-    try:
-        import admin_control as _ac
-        m = _ac.get_maintenance_mode()
-        if m.get("enabled"):
-            return True, m.get("message") or "Platform maintenance in progress."
-    except Exception:
-        pass
     return False, ""
 
 
-def _growth_admin_token_valid() -> bool:
-    token = (request.headers.get("X-Growth-Admin-Token") or "").strip()
-    if not token:
-        return False
-    return auth.decode_growth_admin_token(token) is not None
+@app.before_request
+def _require_auth_global():
+    """All requests run as the local instance user. No auth surface."""
+    if request.method == "OPTIONS":
+        return None
+    _bind_local_user()
+    return None
 
 
-def _can_review_growth_claims() -> bool:
-    if _is_superadmin():
-        return True
-    if getattr(g, "growth_admin", False):
-        return True
-    return _growth_admin_token_valid()
+# ── BYOK gate: refuse a generation before it can spend money ─────
+
+_GENERATION_KEY_RULES = (
+    (re.compile(r"^/api/generate_script$"), "script"),
+    (re.compile(r"^/api/episodes/\d+/generate$"), "video"),
+    (re.compile(r"^/api/library/generate$"), "image"),
+    (re.compile(r"^/api/slideshow/\d+/generate$"), "image"),
+    (re.compile(r"^/api/storyboards/\d+/generate$"), "image"),
+)
 
 
-def require_growth_reviewer(f):
-    """Super-admin email or growth-admin password token."""
-    from functools import wraps
-    @wraps(f)
-    def wrapper(*args, **kwargs):
-        if not _can_review_growth_claims():
-            return jsonify({"error": "Growth admin access required"}), 403
-        return f(*args, **kwargs)
-    return wrapper
+@app.before_request
+def _enforce_generation_keys():
+    if request.method != "POST":
+        return None
+    path = request.path.rstrip("/") or "/"
+    for pattern, kind in _GENERATION_KEY_RULES:
+        if pattern.match(path):
+            missing = byok.require_generation_keys(kind)
+            if missing:
+                return jsonify({
+                    "error": (
+                        "Add API keys in Settings before generating: "
+                        + ", ".join(missing)
+                        + "."
+                    ),
+                    "missing_keys": missing,
+                }), 400
+    return None
 
 
-# ── Auth endpoints (no auth required) ────────────────────────────
+# ── BYOK key management ──────────────────────────────────────────
 
-
-@app.get("/api/legal/config")
-def api_legal_config():
-    """Public legal policy links + versions used for consent capture."""
-    return jsonify(_legal_config())
-
-
-@app.post("/api/auth/verify-signup-pin")
-@limiter.limit("10/minute")
-def api_verify_signup_pin():
-    if not SIGNUP_PIN:
-        return jsonify({"ok": True})
-    body = request.get_json(force=True, silent=True) or {}
-    if _validate_signup_pin(body):
-        return jsonify({"error": "Invalid access PIN", "code": "signup_pin_required"}), 403
-    return jsonify({"ok": True})
-
-
-@app.post("/api/auth/register")
-@limiter.limit("5/minute")
-def api_auth_register():
-    body = request.get_json(force=True, silent=True) or {}
-    email = (body.get("email") or "").strip().lower()
-    password = body.get("password") or ""
-    name = (body.get("name") or "").strip()
-    consent = _extract_consent(body)
-    pin_err = _validate_signup_pin(body)
-    if pin_err:
-        return {"error": pin_err, "code": "signup_pin_required"}, 403
-    if not email or not password:
-        return {"error": "Email and password required"}, 400
-    if len(password) < 8:
-        return {"error": "Password must be at least 8 characters"}, 400
-    consent_err = _validate_consent_payload(
-        consent, require_no_refund=LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP)
-    if consent_err:
-        return {"error": consent_err, "code": "consent_required"}, 400
-    if db.get_user_by_email(email):
-        return {"error": "Email already registered"}, 409
-    uid = db.create_user(email, auth.hash_password(password), name)
-    ref_code = (body.get("referral_code") or body.get("ref") or "").strip()
-    if ref_code:
-        try:
-            _growth.attach_referral_on_signup(uid, ref_code)
-        except Exception:
-            pass
-    db.ensure_credits_row(uid)
-    db.log_policy_consent(
-        user_id=uid,
-        event_type="signup",
-        accepted_tos=consent["accepted_tos"],
-        accepted_privacy=consent["accepted_privacy"],
-        accepted_no_refund=consent["accepted_no_refund"],
-        tos_version=consent["tos_version"],
-        privacy_version=consent["privacy_version"],
-        refund_version=consent["refund_version"],
-        request_meta=_request_meta(),
-    )
-    access = auth.create_access_token(uid, email)
-    refresh = auth.create_refresh_token(uid)
-    try:
-        from email_service import send_welcome
-        send_welcome(email, name)
-    except Exception:
-        pass
-    return _auth_token_response(access, refresh, db.get_user(uid), 201)
-
-
-@app.post("/api/auth/dev-session")
-def api_auth_dev_session():
-    """Local dev only: issue JWT for seed admin so media tags get ?access_token=."""
-    if not auth.dev_auth_bypass_enabled():
-        return jsonify({"error": "Not available"}), 404
-    user = _resolve_dev_bypass_user()
-    if not user:
-        return jsonify({
-            "error": "No dev user — set SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD in .env",
-        }), 503
-    uid = user["id"]
-    email = user.get("email") or ""
-    access = auth.create_access_token(uid, email)
-    refresh = auth.create_refresh_token(uid)
-    return _auth_token_response(access, refresh, user)
-
-
-@app.post("/api/auth/login")
-@limiter.limit("10/minute")
-def api_auth_login():
-    body = request.get_json(force=True, silent=True) or {}
-    email = (body.get("email") or "").strip().lower()
-    password = body.get("password") or ""
-    try:
-        user = db.get_user_by_email(email)
-    except Exception:
-        logger.exception("login_db_error email=%s", email)
-        return jsonify({"error": "Database temporarily unavailable"}), 503
-    if not user or not auth.check_password(password, user.get("password_hash") or ""):
-        return jsonify({"error": "Invalid email or password"}), 401
-    uid = user["id"]
-    access = auth.create_access_token(uid, email)
-    refresh = auth.create_refresh_token(uid)
-    return _auth_token_response(access, refresh, user)
-
-
-@app.post("/api/auth/refresh")
-def api_auth_refresh():
-    token = request.cookies.get(auth.REFRESH_COOKIE)
-    if not token:
-        body = request.get_json(force=True, silent=True) or {}
-        token = (body.get("refresh_token") or "").strip()
-    if not token:
-        return jsonify({"error": "No refresh token"}), 401
-    try:
-        payload = auth.decode_token(token)
-        if payload.get("type") != "refresh":
-            return jsonify({"error": "Invalid token type"}), 401
-    except Exception:
-        return jsonify({"error": "Invalid refresh token"}), 401
-    uid = payload["sub"]
-    try:
-        user = db.get_user(uid)
-    except Exception:
-        logger.exception("refresh_db_error uid=%s", uid)
-        return jsonify({"error": "Database temporarily unavailable"}), 503
-    if not user:
-        return jsonify({"error": "User not found"}), 401
-    access = auth.create_access_token(uid, user["email"])
-    refresh = auth.create_refresh_token(uid)
-    return _auth_token_response(access, refresh, user)
-
-
-@app.get("/api/auth/me")
-@require_auth
-def api_auth_me():
-    user = db.get_user(g.user_id)
-    if not user:
-        return {"error": "User not found"}, 404
-    return jsonify(user)
-
-
-@app.post("/api/auth/logout")
-def api_auth_logout():
-    resp = jsonify({"ok": True})
-    resp.delete_cookie(auth.REFRESH_COOKIE, **_auth_cookie_kwargs())
-    return resp
-
-
-@app.post("/api/auth/google")
-@limiter.limit("10/minute")
-def api_auth_google():
-    """Verify Google ID token and create/login user.
-
-    Body: {"credential": "<Google ID token from Sign In With Google>"}
-    Requires GOOGLE_CLIENT_ID env var.
-    """
-    import google.oauth2.id_token as google_id_token
-    import google.auth.transport.requests as google_transport
-
-    body = request.get_json(force=True, silent=True) or {}
-    credential = body.get("credential", "")
-    consent = _extract_consent(body)
-    if not credential:
-        return {"error": "credential required"}, 400
-
-    google_client_id = os.environ.get("GOOGLE_CLIENT_ID")
-    if not google_client_id:
-        return {"error": "Google OAuth not configured"}, 501
-
-    try:
-        idinfo = google_id_token.verify_oauth2_token(
-            credential, google_transport.Request(), google_client_id)
-    except Exception:
-        return {"error": "Invalid Google token"}, 401
-
-    email = idinfo.get("email", "").lower().strip()
-    name = idinfo.get("name", "")
-    if not email:
-        return {"error": "No email in Google token"}, 400
-
-    user = db.get_user_by_email(email)
-    if not user:
-        pin_err = _validate_signup_pin(body)
-        if pin_err:
-            return {"error": pin_err, "code": "signup_pin_required"}, 403
-        consent_err = _validate_consent_payload(
-            consent, require_no_refund=LEGAL_REQUIRE_REFUND_ACK_ON_SIGNUP)
-        if consent_err:
-            return {"error": consent_err, "code": "consent_required"}, 400
-        uid = db.create_user(email, auth.hash_password(secrets.token_hex(32)), name)
-        ref_code = (body.get("referral_code") or body.get("ref") or "").strip()
-        if ref_code:
-            try:
-                _growth.attach_referral_on_signup(uid, ref_code)
-            except Exception:
-                pass
-        db.ensure_credits_row(uid)
-        db.log_policy_consent(
-            user_id=uid,
-            event_type="signup_google",
-            accepted_tos=consent["accepted_tos"],
-            accepted_privacy=consent["accepted_privacy"],
-            accepted_no_refund=consent["accepted_no_refund"],
-            tos_version=consent["tos_version"],
-            privacy_version=consent["privacy_version"],
-            refund_version=consent["refund_version"],
-            request_meta=_request_meta(),
-        )
-    else:
-        uid = user["id"]
-
-    access = auth.create_access_token(uid, email)
-    refresh = auth.create_refresh_token(uid)
-    resp, _ = _auth_token_response(access, refresh, db.get_user(uid))
-    _audit("login", "user", uid, {"method": "google"})
-    return resp
-
-
-# ── Password reset ────────────────────────────────────────────────
-
-@app.post("/api/auth/forgot-password")
-@limiter.limit("3/minute")
-def api_forgot_password():
-    """Request a password reset email."""
-    body = request.get_json(force=True, silent=True) or {}
-    email = (body.get("email") or "").strip().lower()
-    if not email:
-        return {"error": "Email required"}, 400
-    user = db.get_user_by_email(email)
-    if not user:
-        return {"ok": True}  # Don't reveal if email exists
-    token = secrets.token_urlsafe(48)
-    with db.conn() as c:
-        c.execute(
-            "INSERT INTO password_resets (user_id, token, expires_at, created_at) "
-            "VALUES (?,?,?,?)",
-            (user["id"], token, int(_time.time()) + 3600, int(_time.time())))
-    reset_url = f"{resolve_frontend_url(request)}/reset-password?token={token}"
-    from email_service import send_password_reset
-    send_password_reset(email, reset_url)
-    _audit("password_reset_request", "user", user["id"])
-    return {"ok": True}
-
-
-@app.post("/api/auth/reset-password")
-@limiter.limit("5/minute")
-def api_reset_password():
-    """Reset password using token from email."""
-    body = request.get_json(force=True, silent=True) or {}
-    token = (body.get("token") or "").strip()
-    password = body.get("password") or ""
-    if not token or not password:
-        return {"error": "Token and password required"}, 400
-    if len(password) < 8:
-        return {"error": "Password must be at least 8 characters"}, 400
-    with db.conn() as c:
-        row = c.execute(
-            "SELECT * FROM password_resets WHERE token=? AND used=0 AND expires_at>?",
-            (token, int(_time.time()))).fetchone()
-        if not row:
-            return {"error": "Invalid or expired token"}, 400
-        user_id = row["user_id"] if isinstance(row, dict) else row[1]
-        c.execute("UPDATE password_resets SET used=1 WHERE token=?", (token,))
-        c.execute("UPDATE users SET password_hash=? WHERE id=?",
-                  (auth.hash_password(password), user_id))
-    _audit("password_reset", "user", user_id)
-    return {"ok": True}
-
-
-# ── Billing / Stripe ─────────────────────────────────────────────
-
-import billing as _billing
-
-_AUTH_SKIP_BILLING = frozenset({"/api/billing/webhook"})
-
-
-
-
-@app.get("/api/public/whitelabel")
-def api_public_whitelabel():
-    """Public branding config for custom domains and preview slugs (no auth)."""
-    import admin_control as ac
-
-    domain = (request.args.get("domain") or request.headers.get("X-Forwarded-Host") or "").strip()
-    if not domain:
-        domain = (request.host or "").split(":")[0]
-    slug = (request.args.get("slug") or request.args.get("wl_preview") or "").strip()
-    default_hosts = {"localhost", "127.0.0.1", "infiniteugc.io", "www.infiniteugc.io"}
-    if domain.lower() in default_hosts and slug:
-        cfg = ac.get_public_whitelabel_by_slug(slug)
-        if cfg:
-            return jsonify(cfg)
-    if domain.lower() not in default_hosts:
-        cfg = ac.get_public_whitelabel_by_domain(domain)
-        if cfg:
-            return jsonify(cfg)
-    if slug:
-        cfg = ac.get_public_whitelabel_by_slug(slug)
-        if cfg:
-            return jsonify(cfg)
-    return jsonify({"error": "not found"}), 404
-
-@app.get("/api/billing/plans")
-def api_billing_plans():
-    """Return available plans and their limits."""
-    return jsonify(_billing.PLANS)
-
-
-@app.get("/api/billing/usage")
-def api_billing_usage():
-    """Return current user's usage vs limits."""
-    plan = _billing.get_user_plan(g.user_id)
-    limits = _billing.get_plan_limits(plan)
-    usage = {}
-    for resource in ["episodes", "creatives", "ai_cost", "team_members", "clients"]:
-        usage[resource] = _billing.check_usage(g.user_id, resource)
-    credits = db.get_credits(g.user_id)
+@app.get("/api/keys")
+def api_keys_list():
+    """Masked key status for the Settings form."""
     return jsonify({
-        "plan": plan,
-        "limits": limits,
-        "usage": usage,
-        "credits": {
-            "total": int(credits.get("credits_total") or 0),
-            "used": int(credits.get("credits_used") or 0),
-            "remaining": int(credits.get("credits_remaining") or 0),
-            "top_up": int(credits.get("top_up_credits") or 0),
+        "keys": byok.public_status(),
+        "generation_keys": byok.generation_key_names(),
+        "generation": {
+            kind: byok.require_generation_keys(kind)
+            for kind in byok.GENERATION_REQUIREMENTS
         },
-        "has_free_access": _billing.has_free_access(g.user_id),
-        "requires_paid_subscription": _billing.requires_paid_subscription(g.user_id),
     })
 
 
-@app.post("/api/billing/checkout")
-def api_billing_checkout():
-    """Create Stripe Checkout Session for upgrading plan."""
+@app.put("/api/keys/<name>")
+def api_keys_save(name):
+    if name not in byok.KEY_SPECS:
+        return {"error": "Unknown key"}, 404
     body = request.get_json(force=True, silent=True) or {}
-    plan = body.get("plan", "starter")
-    consent = _extract_consent(body)
-    if plan not in _billing.PAID_PLANS:
-        return {"error": "Invalid plan"}, 400
-    consent_err = _validate_consent_payload(consent, require_no_refund=True)
-    if consent_err:
-        return {"error": consent_err, "code": "consent_required"}, 400
-    app_url = resolve_frontend_url(request)
-    url = _billing.create_checkout_session(
-        g.user_id, plan,
-        success_url=f"{app_url}/settings?billing=success",
-        cancel_url=f"{app_url}/settings?billing=cancelled")
-    if not url:
-        return {"error": "Stripe not configured or invalid plan"}, 503
-    db.log_policy_consent(
-        user_id=g.user_id,
-        event_type="billing_checkout",
-        accepted_tos=consent["accepted_tos"],
-        accepted_privacy=consent["accepted_privacy"],
-        accepted_no_refund=consent["accepted_no_refund"],
-        tos_version=consent["tos_version"],
-        privacy_version=consent["privacy_version"],
-        refund_version=consent["refund_version"],
-        request_meta={**_request_meta(), "plan": plan},
-    )
-    return jsonify({"url": url})
+    value = body.get("value")
+    if not isinstance(value, str):
+        return {"error": "value must be a string"}, 400
+    byok.set_key(name, value)
+    return jsonify({"ok": True, "key": next(
+        k for k in byok.public_status() if k["name"] == name
+    )})
 
 
-@app.post("/api/billing/portal")
-def api_billing_portal():
-    """Create Stripe Customer Portal session for managing subscription."""
-    app_url = resolve_frontend_url(request)
-    url = _billing.create_portal_session(g.user_id, return_url=f"{app_url}/settings")
-    if not url:
-        return {"error": "No active subscription found"}, 404
-    return jsonify({"url": url})
+@app.delete("/api/keys/<name>")
+def api_keys_clear(name):
+    if name not in byok.KEY_SPECS:
+        return {"error": "Unknown key"}, 404
+    byok.clear_key(name)
+    return jsonify({"ok": True})
 
 
-@app.post("/api/billing/webhook")
-@limiter.exempt
-def api_billing_webhook():
-    """Stripe webhook receiver — verifies signature, processes events."""
-    payload = request.get_data()
-    sig = request.headers.get("Stripe-Signature", "")
-    try:
-        result = _billing.handle_webhook(payload, sig)
-        return jsonify(result)
-    except Exception as e:
-        logger.error(f"Stripe webhook error: {e}")
-        try:
-            from alert_service import alert_stripe_webhook_failure
-            alert_stripe_webhook_failure(error=str(e), exc=e)
-        except Exception:
-            pass
-        return {"error": str(e)}, 400
+@app.post("/api/keys/<name>/test")
+def api_keys_test(name):
+    """Free provider check: no credits are spent."""
+    if name not in byok.KEY_SPECS:
+        return {"error": "Unknown key"}, 404
+    result = byok.validate(name)
+    return jsonify(result), (200 if result.get("ok") else 400)
+
+
+@app.get("/api/auth/me")
+def api_auth_me():
+    _bind_local_user()
+    row = db.get_user(g.user_id) or {}
+    return jsonify({
+        "id": g.user_id,
+        "email": row.get("email", LOCAL_USER_EMAIL),
+        "name": row.get("name", LOCAL_USER_NAME),
+        "plan": "selfhosted",
+        "created_at": row.get("created_at", 0),
+    })
 
 
 # ── Growth: social refunds & referrals ───────────────────────────
 # See docs/growth-programs-api.md
-
-def _growth_screenshot_api_url(filename: str) -> str:
-    return f"/api/growth/social-refund/screenshot/{filename}"
-
-
-def _save_growth_screenshot(file_storage, user_id: int) -> str | None:
-    """Validate and save analytics screenshot; return API URL path."""
-    if not file_storage or not file_storage.filename:
-        return None
-    ext = Path(file_storage.filename).suffix.lower()
-    if ext not in _GROWTH_SCREENSHOT_EXTS:
-        return None
-    file_storage.stream.seek(0, os.SEEK_END)
-    size = file_storage.stream.tell()
-    file_storage.stream.seek(0)
-    if size > _GROWTH_SCREENSHOT_MAX_BYTES:
-        return None
-    fname = f"{user_id}_{int(_time.time())}_{secrets.token_hex(6)}{ext}"
-    target = GROWTH_SCREENSHOT_DIR / fname
-    file_storage.save(target)
-    return _growth_screenshot_api_url(fname)
-
-
-def _parse_social_refund_submit() -> tuple[dict | None, int]:
-    """Parse JSON or multipart submit body. Returns (fields, error_status)."""
-    if request.content_type and "multipart/form-data" in request.content_type:
-        platform = (request.form.get("platform") or "").strip().lower()
-        post_url = (request.form.get("post_url") or "").strip()
-        try:
-            claimed_views = int(request.form.get("claimed_views") or 0)
-        except (TypeError, ValueError):
-            claimed_views = 0
-        screenshot_url = (request.form.get("screenshot_url") or "").strip()
-        billing_period = (
-            request.form.get("billing_period") or _growth.current_billing_period()
-        ).strip()
-        promotes_raw = request.form.get("promotes_infinite_ugc")
-        promotion_notes = (request.form.get("promotion_notes") or "").strip()
-        shot = request.files.get("screenshot")
-        if shot and shot.filename:
-            saved = _save_growth_screenshot(shot, g.user_id)
-            if not saved:
-                return {
-                    "error": "Invalid image — use JPEG/PNG/WebP under 5MB",
-                }, 400
-            screenshot_url = saved
-    else:
-        body = request.get_json(force=True, silent=True) or {}
-        platform = (body.get("platform") or "").strip().lower()
-        post_url = (body.get("post_url") or "").strip()
-        claimed_views = int(body.get("claimed_views") or 0)
-        screenshot_url = (body.get("screenshot_url") or "").strip()
-        billing_period = (body.get("billing_period") or _growth.current_billing_period()).strip()
-        promotes_raw = body.get("promotes_infinite_ugc")
-        promotion_notes = (body.get("promotion_notes") or "").strip()
-
-    promotes = promotes_raw in (True, 1, "1", "true", "True", "on", "yes")
-
-    if platform not in ("instagram", "tiktok"):
-        return {"error": "platform must be instagram or tiktok"}, 400
-    if not promotes:
-        return {
-            "error": "You must confirm the post promotes Infinite UGC (infiniteugc.io / @infiniteugc)",
-        }, 400
-    if not post_url or not post_url.startswith("http"):
-        return {"error": "Valid post_url required"}, 400
-    if claimed_views < 1:
-        return {"error": "claimed_views required"}, 400
-    pct = _growth.refund_percent_for_views(claimed_views)
-    if pct <= 0:
-        return {"error": "Minimum 50,000 views required for this program"}, 400
-    return {
-        "platform": platform,
-        "post_url": post_url,
-        "claimed_views": claimed_views,
-        "billing_period": billing_period,
-        "screenshot_url": screenshot_url,
-        "promotes_infinite_ugc": 1,
-        "promotion_notes": promotion_notes,
-    }, 0
-
-
-@app.get("/api/growth/referral")
-def api_growth_referral():
-    """Current user's referral code, link, and stats."""
-    code = _growth.ensure_referral_code(g.user_id)
-    stats = db.get_referral_stats(g.user_id)
-    return jsonify({
-        "code": code,
-        "link": _growth.referral_link(code),
-        "bonus_credits": _growth.PAID_REFERRAL_BONUS_CREDITS,
-        "signup_bonus_credits": _growth.REFERRAL_SIGNUP_BONUS_CREDITS,
-        **stats,
-    })
-
-
-@app.post("/api/growth/social-refund/screenshot")
-def api_growth_screenshot_upload():
-    """Pre-upload analytics screenshot (optional before submit)."""
-    shot = request.files.get("screenshot") or request.files.get("file")
-    if not shot or not shot.filename:
-        return {"error": "screenshot file required"}, 400
-    url = _save_growth_screenshot(shot, g.user_id)
-    if not url:
-        return {
-            "error": "Invalid image — use JPEG/PNG/WebP under 5MB",
-        }, 400
-    return jsonify({"screenshot_url": url}), 201
-
-
-@app.get("/api/growth/social-refund/screenshot/<path:filename>")
-def api_growth_screenshot_serve(filename: str):
-    """Serve uploaded screenshot (owner, growth admin, or super-admin)."""
-    safe = Path(filename).name
-    if safe != filename or ".." in filename:
-        return {"error": "invalid filename"}, 400
-    path = GROWTH_SCREENSHOT_DIR / safe
-    if not path.is_file():
-        return {"error": "not found"}, 404
-    allowed = _can_review_growth_claims()
-    if not allowed:
-        prefix = f"{g.user_id}_"
-        if not safe.startswith(prefix):
-            return {"error": "Forbidden"}, 403
-    mime = "image/jpeg"
-    if safe.endswith(".png"):
-        mime = "image/png"
-    elif safe.endswith(".webp"):
-        mime = "image/webp"
-    return send_file(path, mimetype=mime)
-
-
-@app.post("/api/growth/social-refund/submit")
-def api_growth_social_refund_submit():
-    """Submit a social post for the Post & Get Refunded program."""
-    fields, err_status = _parse_social_refund_submit()
-    if err_status or not fields:
-        return fields or {"error": "Invalid request"}, err_status or 400
-    sid = db.create_social_refund_submission(
-        g.user_id,
-        fields["platform"],
-        fields["post_url"],
-        fields["claimed_views"],
-        fields["billing_period"],
-        fields["screenshot_url"],
-        promotes_infinite_ugc=fields.get("promotes_infinite_ugc", 1),
-        promotion_notes=fields.get("promotion_notes", ""),
-    )
-    return jsonify(db.get_social_refund_submission(sid)), 201
-
-
-@app.get("/api/growth/social-refund/mine")
-def api_growth_social_refund_mine():
-    return jsonify(db.list_social_refund_submissions(g.user_id))
-
-
-@app.post("/api/admin/growth/login")
-@limiter.limit("10/minute")
-def api_admin_growth_login():
-    """Password gate for post-claims review UI (env GROWTH_ADMIN_PASSWORD)."""
-    if not GROWTH_ADMIN_PASSWORD:
-        return {"error": "Growth admin not configured"}, 503
-    ip = get_remote_address()
-    now = _time.time()
-    fails = [t for t in _growth_login_fails.get(ip, []) if now - t < 900]
-    _growth_login_fails[ip] = fails
-    if len(fails) >= 8:
-        return {"error": "Too many attempts — try again later"}, 429
-    body = request.get_json(force=True, silent=True) or {}
-    password = (body.get("password") or "").strip()
-    if not password or not secrets.compare_digest(password, GROWTH_ADMIN_PASSWORD):
-        fails.append(now)
-        _growth_login_fails[ip] = fails
-        return {"error": "Invalid password"}, 401
-    _growth_login_fails[ip] = []
-    token = auth.create_growth_admin_token()
-    return jsonify({"token": token, "expires_in": auth.GROWTH_ADMIN_TOKEN_TTL})
-
-
-@app.get("/api/admin/growth/social-refund")
-@require_growth_reviewer
-def api_admin_social_refund_list():
-    return jsonify(db.list_social_refund_submissions())
-
-
-@app.post("/api/admin/growth/social-refund/<int:sid>/approve")
-@require_growth_reviewer
-def api_admin_social_refund_approve(sid):
-    body = request.get_json(force=True, silent=True) or {}
-    try:
-        row = _growth.approve_social_refund(
-            sid,
-            admin_notes=(body.get("admin_notes") or "").strip(),
-            verified_views=body.get("verified_views"),
-        )
-        _audit("social_refund_approve", "social_refund", sid, body)
-        return jsonify(row)
-    except ValueError as e:
-        return {"error": str(e)}, 400
-
-
-@app.post("/api/admin/growth/social-refund/<int:sid>/reject")
-@require_growth_reviewer
-def api_admin_social_refund_reject(sid):
-    body = request.get_json(force=True, silent=True) or {}
-    sub = db.get_social_refund_submission(sid)
-    if not sub:
-        return {"error": "not found"}, 404
-    if sub["status"] == "paid":
-        return {"error": "Already paid"}, 400
-    db.update_social_refund_submission(
-        sid,
-        status="rejected",
-        admin_notes=(body.get("admin_notes") or "").strip(),
-        reviewed_at=int(_time.time()),
-    )
-    _audit("social_refund_reject", "social_refund", sid, body)
-    return jsonify(db.get_social_refund_submission(sid))
-
-
-# ── Plan enforcement middleware ───────────────────────────────────
-
-_PLAN_ENFORCED_PATHS = {
-    "/api/episodes": "episodes",
-    "/api/ad-creatives": "creatives",
-}
-
-
-@app.before_request
-def _enforce_plan_limits():
-    """Block resource creation when over plan quota or without paid access."""
-    if request.method != "POST":
-        return None
-    if not hasattr(g, "user_id") or not g.user_id:
-        return None
-    path = request.path
-    for prefix, resource in _PLAN_ENFORCED_PATHS.items():
-        if path == prefix or path.startswith(prefix + "/generate"):
-            if _billing.requires_paid_subscription(g.user_id):
-                return jsonify({
-                    "error": (
-                        "Active paid subscription required. "
-                        "Upgrade in Settings → Billing."
-                    ),
-                    "upgrade_required": True,
-                }), 402
-            if _billing.has_free_access(g.user_id):
-                continue
-            allowed, msg = _billing.enforce_limit(g.user_id, resource)
-            if not allowed:
-                return jsonify({"error": msg, "upgrade_required": True}), 402
-    return None
-
 
 # ---------- characters ----------
 
@@ -2058,6 +1363,12 @@ def api_generate_episode(eid):
     db.set_cancelled(eid, False)
 
     cfg_pre = ep.get("config") or {}
+    _log_generation_analytics(
+        "episode_generate_start",
+        body=body,
+        ep_config=cfg_pre,
+        extra={"episode_id": eid},
+    )
     out_pre = (ep.get("output_path") or "").strip()
     if (
         cfg_pre.get("ugc_studio_build")
@@ -2254,7 +1565,8 @@ def api_generate_episode(eid):
                     )
                     return
                 db.update_episode(eid, status="done", output_path=_persist_episode_output(eid, final))
-                _persist_higgsfield_from_report(eid, final)
+                _set_episode_qa_status(eid, "pending")
+                _run_post_render_virality_qa(eid, final)
                 logger.info(
                     "episode.status",
                     extra={
@@ -2263,9 +1575,6 @@ def api_generate_episode(eid):
                         "event": "status.transition",
                     },
                 )
-                ep_done = db.get_episode(eid)
-                if ep_done:
-                    _after_render_publish_handling(eid, ep_done)
                 _notify(
                     _thread_uid,
                     "episode.done",
@@ -2459,6 +1768,10 @@ def api_get_settings():
         if cm:
             client_override = cm
     out = dict(s)
+    user_prefs = db.get_user_production_prefs(g.user_id)
+    for key in db.PRODUCTION_PREF_KEYS:
+        if key in user_prefs:
+            out[key] = user_prefs[key]
     out["effective_autonomy_mode"] = effective
     out["global_autonomy_mode"] = global_mode if global_mode in AUTONOMY_MODES else AUTONOMY_DEFAULT
     out["client_autonomy_override"] = client_override
@@ -2475,6 +1788,12 @@ def api_set_settings():
             client_id = int(client_id)
         except (TypeError, ValueError):
             client_id = None
+    user_pref_updates: dict[str, str] = {}
+    for k in list(body.keys()):
+        if k in db.PRODUCTION_PREF_KEYS:
+            user_pref_updates[k] = str(body.pop(k))
+    if user_pref_updates:
+        db.set_user_production_prefs(g.user_id, **user_pref_updates)
     for k, v in body.items():
         db.set_setting(str(k), str(v))
     if client_id and "autonomy_mode" in body:
@@ -2519,254 +1838,7 @@ def api_get_role():
     return jsonify({"role": db.get_user_role(g.user_id)})
 
 
-# ── Admin panel endpoints ─────────────────────────────────────────
 
-@app.get("/api/admin/check")
-def api_admin_check():
-    """Check if current user is a super-admin."""
-    return jsonify({"is_admin": _is_superadmin()})
-
-
-@app.get("/api/admin/stats")
-@require_superadmin
-def api_admin_stats():
-    return jsonify(db.admin_system_stats())
-
-
-@app.get("/api/admin/users")
-@require_superadmin
-def api_admin_list_users():
-    min_spend = request.args.get("min_spend", type=float)
-    sort = (request.args.get("sort") or "created").strip()
-    if sort not in ("created", "spend_lifetime", "spend_month"):
-        sort = "created"
-    return jsonify(
-        db.admin_list_users(min_lifetime_spend=min_spend, sort=sort)
-    )
-
-
-@app.get("/api/admin/sales-alerts")
-@require_superadmin
-def api_admin_sales_alerts():
-    limit = request.args.get("limit", default=50, type=int)
-    return jsonify(db.admin_list_sales_alerts(limit=limit))
-
-
-@app.post("/api/admin/test-telegram-alert")
-@require_superadmin
-def api_admin_test_telegram_alert():
-    """Send a test admin error alert (verifies TELEGRAM_* env on server)."""
-    from alert_service import alerts_configured, send_admin_alert
-
-    body = request.get_json(force=True, silent=True) or {}
-    message = (body.get("message") or "Test alert from Drama Studio admin.").strip()
-    if not alerts_configured():
-        return jsonify({
-            "ok": False,
-            "configured": False,
-            "error": (
-                "Telegram admin alerts not configured. Set TELEGRAM_BOT_TOKEN, "
-                "TELEGRAM_ALERT_CHAT_ID (or TELEGRAM_CHAT_ID), and TELEGRAM_ALERTS_ENABLED=1."
-            ),
-        }), 503
-    sent = send_admin_alert(
-        "Admin test alert",
-        message,
-        level="info",
-        context={
-            "event": "admin.test_alert",
-            "user_id": getattr(g, "user_id", 0),
-            "endpoint": request.path,
-        },
-        skip_dedup=True,
-        async_send=False,
-    )
-    return jsonify({"ok": sent, "configured": True, "sent": sent})
-
-
-@app.get("/api/admin/users/<int:uid>")
-@require_superadmin
-def api_admin_get_user(uid):
-    u = db.admin_get_user(uid)
-    if not u:
-        return {"error": "not found"}, 404
-    return jsonify(u)
-
-
-@app.put("/api/admin/users/<int:uid>")
-@require_superadmin
-def api_admin_update_user(uid):
-    body = request.get_json(force=True, silent=True) or {}
-    db.admin_update_user(uid, **body)
-    if "plan" in body:
-        _billing.sync_user_plan(uid, body["plan"])
-    _audit("admin_update_user", "user", uid, body)
-    return jsonify(db.admin_get_user(uid))
-
-
-@app.post("/api/admin/users/<int:uid>/grant-vip")
-@require_superadmin
-def api_admin_grant_vip(uid):
-    u = db.admin_get_user(uid)
-    if not u:
-        return {"error": "not found"}, 404
-    _billing.sync_user_plan(uid, "vip")
-    _audit("grant_vip", "user", uid)
-    return jsonify(db.admin_get_user(uid))
-
-
-@app.post("/api/admin/users/<int:uid>/disable")
-@require_superadmin
-def api_admin_disable_user(uid):
-    db.admin_disable_user(uid)
-    _audit("admin_disable_user", "user", uid)
-    return {"ok": True}
-
-
-@app.post("/api/admin/users/<int:uid>/enable")
-@require_superadmin
-def api_admin_enable_user(uid):
-    db.admin_enable_user(uid)
-    _audit("admin_enable_user", "user", uid)
-    return {"ok": True}
-
-
-@app.get("/api/admin/flags")
-@require_superadmin
-def api_admin_list_flags():
-    return jsonify(db.list_feature_flags())
-
-
-@app.post("/api/admin/flags")
-@require_superadmin
-def api_admin_set_flag():
-    body = request.get_json(force=True, silent=True) or {}
-    flag = body.get("flag", "").strip()
-    enabled = bool(body.get("enabled", False))
-    if not flag:
-        return {"error": "flag required"}, 400
-    db.set_feature_flag(flag, enabled)
-    _audit("set_feature_flag", "flag", metadata={"flag": flag, "enabled": enabled})
-    return jsonify(db.list_feature_flags())
-
-
-@app.get("/api/admin/health")
-@require_superadmin
-def api_admin_health():
-    """System health: DB size, uptime, Python version, etc."""
-    import platform as _platform
-    db_path = Path(__file__).parent / "data" / "studio.db"
-    db_size_mb = round(db_path.stat().st_size / (1024 * 1024), 2) if db_path.exists() else 0
-    upload_dir = Path(__file__).parent / "data" / "uploads"
-    uploads_mb = 0
-    if upload_dir.exists():
-        uploads_mb = round(sum(f.stat().st_size for f in upload_dir.rglob("*") if f.is_file()) / (1024 * 1024), 2)
-    return jsonify({
-        "db_size_mb": db_size_mb,
-        "uploads_size_mb": uploads_mb,
-        "python_version": _platform.python_version(),
-        "platform": _platform.platform(),
-        "server_time": int(_time.time()),
-        "env_keys": {
-            "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "gemini": bool(os.environ.get("GEMINI_API_KEY")),
-            "openai": bool(os.environ.get("OPENAI_API_KEY")),
-            "replicate": bool(os.environ.get("REPLICATE_API_TOKEN")),
-            "elevenlabs": bool(os.environ.get("ELEVENLABS_API_KEY")),
-            "google_oauth": bool(os.environ.get("GOOGLE_CLIENT_ID")),
-            "stripe": bool(os.environ.get("STRIPE_SECRET_KEY")),
-            "resend": bool(os.environ.get("RESEND_API_KEY")),
-            "sentry": bool(os.environ.get("SENTRY_DSN")),
-            "admin_emails": bool(os.environ.get("ADMIN_EMAILS", "").strip()),
-            "admin_email_domains": bool(os.environ.get("ADMIN_EMAIL_DOMAINS", "").strip()),
-        },
-    })
-
-
-@app.get("/api/admin/invoices")
-@require_superadmin
-def api_admin_list_invoices():
-    return jsonify(db.admin_list_invoices())
-
-
-@app.post("/api/admin/invoices")
-@require_superadmin
-def api_admin_create_invoice():
-    body = request.get_json(force=True, silent=True) or {}
-    uid = int(body.get("user_id") or 0)
-    if not uid:
-        return {"error": "user_id required"}, 400
-    try:
-        inv = db.admin_create_invoice(
-            user_id=uid,
-            billing_email=body.get("billing_email", ""),
-            amount_usd=float(body.get("amount_usd", 0)),
-            credits=int(body.get("credits", 0)),
-            period_start=body.get("period_start", ""),
-            period_end=body.get("period_end", ""),
-            notes=body.get("notes", ""),
-        )
-        _audit("admin_create_invoice", "invoice", metadata={"invoice_id": inv["id"]})
-        return jsonify(inv)
-    except Exception as e:
-        return {"error": str(e)}, 400
-
-
-@app.put("/api/admin/invoices/<invoice_id>")
-@require_superadmin
-def api_admin_update_invoice(invoice_id):
-    body = request.get_json(force=True, silent=True) or {}
-    inv = db.admin_update_invoice(invoice_id, **body)
-    if not inv:
-        return {"error": "not found"}, 404
-    return jsonify(inv)
-
-
-@app.post("/api/admin/invoices/<invoice_id>/paid")
-@require_superadmin
-def api_admin_mark_invoice_paid(invoice_id):
-    inv = db.admin_mark_invoice_paid(invoice_id)
-    if not inv:
-        return {"error": "not found"}, 404
-    _audit("admin_invoice_paid", "invoice", metadata={"invoice_id": invoice_id})
-    return jsonify(inv)
-
-
-@app.post("/api/admin/invoices/<invoice_id>/send")
-@require_superadmin
-def api_admin_send_invoice(invoice_id):
-    inv = db.admin_get_invoice(invoice_id)
-    if not inv:
-        return {"error": "not found"}, 404
-    if inv["status"] == "paid":
-        return {"error": "invoice already paid"}, 400
-    inv = db.admin_update_invoice(invoice_id, status="sent")
-    try:
-        from email_service import send_email
-        send_email(
-            inv["billing_email"],
-            "invoice_receipt",
-            {
-                "amount": inv["amount_usd"],
-                "credits": inv["credits"],
-                "period": f"{inv['period_start']} – {inv['period_end']}",
-            },
-        )
-    except Exception:
-        pass
-    _audit("admin_invoice_sent", "invoice", metadata={"invoice_id": invoice_id})
-    return jsonify({"ok": True, "invoice": inv})
-
-
-import admin_routes as _admin_routes_mod
-
-_admin_routes_mod.register_admin_routes(
-    app,
-    require_superadmin=require_superadmin,
-    require_auth=auth.require_auth,
-    _audit=_audit,
-    _is_superadmin=_is_superadmin,
-)
 
 
 # ── Notifications (Telegram / Discord / Slack) ─────────────────
@@ -2894,7 +1966,6 @@ def _fire_webhooks(event: str, payload: dict) -> None:
         return
 
     def _send(hook):
-        import admin_control as _ac
         body = _json.dumps({"event": event, "data": payload, "timestamp": int(_time.time())})
         sig = hmac.new(hook["secret"].encode(), body.encode(), hashlib.sha256).hexdigest()
         try:
@@ -2905,9 +1976,7 @@ def _fire_webhooks(event: str, payload: dict) -> None:
                 timeout=10,
             )
             db.mark_webhook_triggered(hook["id"], resp.status_code)
-            _ac.log_webhook_delivery(
-                hook["id"], user_id, event, resp.status_code, True, payload=payload,
-            )
+            pass
         except Exception as exc:
             db.mark_webhook_triggered(hook["id"], 0)
             _ac.log_webhook_delivery(
@@ -3439,7 +2508,7 @@ OPERATOR_HIGH_IMPACT = {
 }
 
 AUTONOMY_MODES = ("manual", "hitl", "autonomous")
-AUTONOMY_DEFAULT = "hitl"
+AUTONOMY_DEFAULT = "autonomous"
 # Operator is always fully autonomous — decoupled from studio/workflow autonomy_mode.
 OPERATOR_AUTONOMY = "autonomous"
 
@@ -3563,6 +2632,11 @@ def _get_autonomy_mode(context: dict | None = None) -> str:
                 return client_mode
         except (TypeError, ValueError):
             pass
+    uid = getattr(g, "user_id", None)
+    if uid:
+        user_mode = (db.get_user_production_prefs(uid).get("autonomy_mode") or "").strip().lower()
+        if user_mode in AUTONOMY_MODES:
+            return user_mode
     stored = (db.get_setting("autonomy_mode") or AUTONOMY_DEFAULT).strip().lower()
     return stored if stored in AUTONOMY_MODES else AUTONOMY_DEFAULT
 
@@ -3587,14 +2661,92 @@ def _virality_threshold() -> int:
         return 75
 
 
-def _episode_score_data(ep: dict) -> dict:
-    cfg = ep.get("config") or {}
+_virality_qa_running: set[int] = set()
+_virality_qa_lock = threading.Lock()
+
+
+def _episode_config(ep: dict) -> dict:
+    """Normalized episode config — tolerates JSON string or config_json fallback."""
+    cfg = ep.get("config")
+    if cfg is None and ep.get("config_json") is not None:
+        cfg = ep.get("config_json")
     if isinstance(cfg, str):
         try:
             cfg = _json.loads(cfg)
         except (_json.JSONDecodeError, TypeError):
             cfg = {}
-    return cfg.get("virality_score") or cfg.get("creative_score") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    return cfg
+
+
+def _episode_score_data(ep: dict) -> dict:
+    from virality_scoring.verdict import effective_virality_score
+    ep_cfg = dict(ep)
+    ep_cfg["config"] = _episode_config(ep)
+    return effective_virality_score(ep_cfg)
+
+
+def _set_episode_qa_status(eid: int, status: str) -> None:
+    if not db.patch_episode_config(eid, {"qa_status": status}):
+        ep = db.get_episode_unscoped(eid)
+        if ep:
+            cfg = dict(_episode_config(ep))
+            cfg["qa_status"] = status
+            db.update_episode_config_unscoped(eid, cfg)
+
+
+def _episode_qa_status(ep: dict) -> str | None:
+    return _episode_config(ep).get("qa_status")
+
+
+def _virality_qa_in_progress(eid: int, ep: dict | None = None) -> bool:
+    with _virality_qa_lock:
+        if eid in _virality_qa_running:
+            return True
+    if ep is None:
+        ep = db.get_episode(eid)
+    return (ep and _episode_qa_status(ep)) == "running"
+
+
+def _virality_score_api_payload(ep: dict) -> dict:
+    cfg = _episode_config(ep)
+    vs = cfg.get("virality_score")
+    hf = cfg.get("higgsfield_score")
+    qa = cfg.get("qa_status")
+    if not qa and ep.get("status") == "done":
+        if isinstance(vs, dict) and (
+            vs.get("watched_video") or vs.get("analysis_source") == "video"
+        ):
+            qa = "done"
+        elif hf:
+            qa = "done"
+    return {
+        "virality_score": vs if isinstance(vs, dict) else None,
+        "higgsfield_score": hf if isinstance(hf, dict) else None,
+        "qa_status": qa,
+    }
+
+
+def _ugc_pre_render_score_gate(
+    creative_score: dict | None,
+    *,
+    force_build: bool = False,
+) -> tuple[bool, str]:
+    if force_build:
+        return True, ""
+    if not isinstance(creative_score, dict) or not creative_score:
+        return True, ""
+    from virality_scoring.verdict import gate_total
+    total = gate_total(creative_score)
+    threshold = _virality_threshold()
+    if total >= threshold:
+        return True, ""
+    return (
+        False,
+        f"Creative score below threshold ({int(total)}/{threshold}). "
+        "Improve the concept or pass force_build=true.",
+    )
 
 
 def _score_verdict(ep: dict) -> str:
@@ -3669,28 +2821,12 @@ def _gate_auto_generate(
 
 
 def _preflight_generation() -> tuple[bool, str, int, dict]:
-    """Paid access, credits, and daily cost cap (non-operator surfaces)."""
-    uid = g.user_id
-    extra: dict = {}
-    if _billing.requires_paid_subscription(uid):
-        return (
-            False,
-            "Active paid subscription required. Upgrade in Settings → Billing.",
-            402,
-            {"upgrade_required": True},
-        )
-    if not _billing.has_free_access(uid):
-        credits = db.get_credits(uid)
-        remaining = int(credits.get("credits_remaining") or 0)
-        if remaining <= 0:
-            return False, "Insufficient credits for generation.", 402, {
-                "upgrade_required": True,
-            }
+    """Self-hosted: no plan or credit gate. The daily cost cap still applies."""
     cap_str = db.get_setting("daily_cost_cap_usd")
     if cap_str:
         try:
             cap = float(cap_str)
-            today = db.today_costs_usd(uid)
+            today = db.today_costs_usd(g.user_id)
             if today >= cap:
                 return (
                     False,
@@ -3707,33 +2843,12 @@ def _charge_generation_credits(
     *,
     model: str = "ugc_build",
     amount: int = 1,
+    cost_usd: float | None = None,
     idempotency_key: str | None = None,
     reference_id: str | None = None,
 ) -> tuple[bool, str, int, dict]:
-    """Preflight + atomic credit deduction for expensive generation routes."""
-    ok, msg, code, extra = _preflight_generation()
-    if not ok:
-        return ok, msg, code, extra
-    uid = g.user_id
-    if _billing.has_free_access(uid):
-        return True, "", 200, extra
-    result = db.deduct_credits(
-        uid,
-        amount,
-        model=model,
-        reference_id=reference_id,
-        idempotency_key=idempotency_key,
-    )
-    if not result.get("success"):
-        err = result.get("error") or "deduction_failed"
-        if err == "insufficient_credits":
-            return False, "Insufficient credits for generation.", 402, {
-                "upgrade_required": True,
-            }
-        return False, f"Credit deduction failed: {err}", 402, extra
-    extra = dict(extra)
-    extra["credits_remaining"] = result.get("remaining")
-    return True, "", 200, extra
+    """Self-hosted: you pay providers directly, so nothing is charged here."""
+    return _preflight_generation()
 
 
 def _brand_kit_prompt_suffix() -> str:
@@ -3745,6 +2860,23 @@ def _brand_kit_prompt_suffix() -> str:
     if not bk:
         return ""
     parts: list[str] = []
+    kb = bk.get("kb") if isinstance(bk.get("kb"), dict) else {}
+    if bk.get("company_name") or kb.get("company_name"):
+        parts.append(f"Company: {bk.get('company_name') or kb.get('company_name')}")
+    if bk.get("company_website"):
+        parts.append(f"Website: {bk['company_website']}")
+    if kb.get("product_summary"):
+        parts.append(f"Product summary: {kb['product_summary']}")
+    elif bk.get("description"):
+        parts.append(f"About: {bk['description']}")
+    flagship = kb.get("flagship_products")
+    if isinstance(flagship, list) and flagship:
+        parts.append(f"Flagship products: {', '.join(str(x) for x in flagship[:5])}")
+    benefits = kb.get("key_benefits")
+    if isinstance(benefits, list) and benefits:
+        parts.append(f"Key benefits: {'; '.join(str(x) for x in benefits[:5])}")
+    if bk.get("industry") or kb.get("industry"):
+        parts.append(f"Industry: {bk.get('industry') or kb.get('industry')}")
     if bk.get("tone_of_voice"):
         parts.append(f"Brand tone: {bk['tone_of_voice']}")
     if bk.get("voice_traits"):
@@ -4225,6 +3357,16 @@ def _ugc_studio_create_plan(
             s.setdefault("order", i)
             s["status"] = "done"
             s["image_url"] = None
+        if avatar_style in ("yapper", "product_demo", "ugc_talking_head"):
+            try:
+                from seedance_prompt_builder import apply_skill_v3_motion_to_plan
+
+                apply_skill_v3_motion_to_plan(
+                    {"sections": sections, "target_seconds": duration_s},
+                    duration_s=duration_s,
+                )
+            except Exception as exc:
+                logger.warning("SKILL v3 plan motion assembly failed: %s", str(exc)[:200])
     else:
         labels = ["Hook", "Problem", "Solution", "Proof", "CTA", "Outro", "Extra1", "Extra2", "Extra3", "Extra4"]
         sections = [
@@ -4424,6 +3566,24 @@ def _ugc_studio_resolve_ref_paths(payload: dict) -> list[Path]:
     return paths
 
 
+def _ugc_studio_face_reference_requested(payload: dict) -> bool:
+    """True when the client explicitly sent a face/avatar cutout reference."""
+    if not isinstance(payload, dict):
+        return False
+    for key in ("face_reference", "face_cutout"):
+        if (payload.get(key) or "").strip():
+            return True
+    item = payload.get("face_reference_media")
+    if isinstance(item, dict):
+        if item.get("library_image_id") or item.get("libraryImageId"):
+            return True
+        if (item.get("server_path") or item.get("serverPath") or "").strip():
+            return True
+        if (item.get("url") or "").strip():
+            return True
+    return False
+
+
 def _ugc_studio_resolve_face_ref_path(payload: dict) -> Path | None:
     """Resolve optional face cutout path (Replicate dual-ref only)."""
     root = Path(__file__).parent
@@ -4432,6 +3592,11 @@ def _ugc_studio_resolve_face_ref_path(payload: dict) -> Path | None:
         raw = (raw or "").strip()
         if not raw:
             return None
+        m_av = re.search(r"(?:^|/)avatars/([^/\\?\s#]+)$", raw.replace("\\", "/"))
+        if m_av:
+            resolved = _resolve_avatar_filepath(m_av.group(1))
+            if resolved:
+                return resolved
         p = Path(raw)
         if not p.is_absolute():
             p = (root / raw).resolve()
@@ -4465,14 +3630,14 @@ def _ugc_studio_resolve_face_ref_path(payload: dict) -> Path | None:
                 return resolved
         url = item.get("url") or ""
         if isinstance(url, str):
+            m2 = re.search(r"/api/avatars/img/([^?\s#]+)", url)
+            if m2:
+                resolved = _resolve_avatar_filepath(m2.group(1))
+                if resolved:
+                    return resolved
             m = re.search(r"(data/(?:output|uploads|avatars)/[^\s?#]+)", url)
             if m:
                 resolved = _resolve_one(m.group(1))
-                if resolved:
-                    return resolved
-            m2 = re.search(r"/api/avatars/img/([^?\s#]+)", url)
-            if m2:
-                resolved = _resolve_one(f"data/avatars/{m2.group(1)}")
                 if resolved:
                     return resolved
             m_char = re.search(r"/api/characters/(\d+)/image", url)
@@ -4493,11 +3658,13 @@ def _ugc_studio_resolve_avatar_id_path(avatar_id: str) -> Path | None:
     aid = (avatar_id or "").strip()
     if not aid or ".." in aid or "/" in aid or "\\" in aid:
         return None
+    if Path(aid).suffix.lower() in AVATAR_UPLOAD_EXTS:
+        return _resolve_avatar_filepath(aid)
     for ext in AVATAR_UPLOAD_EXTS:
-        p = AVATARS_DIR / f"{aid}{ext}"
-        if p.is_file():
-            return p
-    return _resolve_avatar_filepath(aid)
+        resolved = _resolve_avatar_filepath(f"{aid}{ext}")
+        if resolved:
+            return resolved
+    return None
 
 
 def _ugc_studio_resolve_actor_id_path(actor_id: str) -> Path | None:
@@ -4666,10 +3833,29 @@ def _ugc_studio_generate_plan_from_concept(
             duration_s=duration_s,
             avatar_style=avatar_style,
         )
+    logger.info(
+        "ugc.plan.start",
+        extra={
+            "event": "ugc.plan.start",
+            "num_sections": num_sections,
+            "duration_s": duration_s,
+            "avatar_style": avatar_style,
+        },
+    )
+    plan_t0 = _time.time()
     raw = call_llm(
         [{"role": "system", "content": system},
          {"role": "user", "content": concept}],
         json_mode=True,
+        timeout=180,
+    )
+    logger.info(
+        "ugc.plan.done",
+        extra={
+            "event": "ugc.plan.done",
+            "duration_ms": int((_time.time() - plan_t0) * 1000),
+            "num_sections": num_sections,
+        },
     )
     plan_data = _j2.loads(raw)
     sections = _ugc_enforce_plan_sections(
@@ -4683,7 +3869,7 @@ def _ugc_studio_generate_plan_from_concept(
             sec.setdefault("segment_role", "continuation")
         else:
             sec.setdefault("segment_role", "establishing")
-    return {
+    plan = {
         "id": _uuid.uuid4().hex[:12],
         "title": concept[:80],
         "hook": concept[:80],
@@ -4693,6 +3879,40 @@ def _ugc_studio_generate_plan_from_concept(
         "seedance_style_id": style.get("id"),
         "num_sections": num_sections,
     }
+    if _ugc_is_seedance_video_model("seedance_2.0_fast"):
+        try:
+            from seedance_prompt_builder import apply_skill_v3_motion_to_plan
+
+            apply_skill_v3_motion_to_plan(
+                plan,
+                duration_s=duration_s,
+                seedance_style_id=style.get("id"),
+            )
+        except Exception as exc:
+            logger.warning("SKILL v3 plan motion assembly failed: %s", str(exc)[:200])
+    return plan
+
+
+def _ugc_resolve_seedance_ref_layout(
+    ref_paths: list[Path],
+    face_ref_path: Path | None,
+) -> tuple[Path | None, list[Path]]:
+    """
+    Scene still + extra refs for Atlas/Replicate (@image_1 avatar, @image_2 product).
+    When avatar + product are both present, use the face still as scene and send product
+    as a separate reference on every clip — do not composite into one image.
+    """
+    if not ref_paths:
+        return None, []
+    if face_ref_path and face_ref_path.exists():
+        extras = [
+            p for p in ref_paths if not _ugc_same_local_path(p, face_ref_path)
+        ]
+        if extras:
+            return face_ref_path, extras
+    if len(ref_paths) == 1:
+        return ref_paths[0], []
+    return ref_paths[0], ref_paths[1:]
 
 
 def _ugc_studio_section_image(
@@ -4703,18 +3923,24 @@ def _ugc_studio_section_image(
     skip_image_gen: bool,
     reference_images: list[Path],
     out_dir: Path,
+    scene_still: Path | None = None,
 ) -> Path | None:
     """Generate or reuse a still for Seedance reference-to-video."""
-    if skip_image_gen and reference_images:
-        if len(reference_images) > 1:
+    if skip_image_gen and (scene_still or reference_images):
+        if scene_still and scene_still.exists():
+            ref = scene_still
+            composite = False
+        elif len(reference_images) > 1:
             from pipeline import composite_reference_images
 
             composite_path = out_dir / f"section_{idx}_composite.jpg"
             if not composite_path.exists():
                 composite_reference_images(reference_images, composite_path)
             ref = composite_path
+            composite = True
         else:
             ref = reference_images[0]
+            composite = False
         logger.info(
             "ugc.build.image_done",
             extra={
@@ -4722,7 +3948,7 @@ def _ugc_studio_section_image(
                 "section_idx": idx,
                 "status": "skipped_ref",
                 "image_model": image_model,
-                "composite": idx > 0 and len(reference_images) > 1,
+                "composite": composite,
             },
         )
         return ref
@@ -4747,7 +3973,9 @@ def _ugc_studio_section_image(
     if im in ("gpt_image_2", "gpt_image", "replicate_gpt_image"):
         gpt_image_2(prompt, out_path, ref)
     else:
-        flux_kontext_image(prompt, out_path, ref)
+        flux_kontext_image(
+            prompt, out_path, ref, aspect_ratio=_ugc_video_aspect_ratio()
+        )
 
     logger.info(
         "ugc.build.image_done",
@@ -4775,6 +4003,77 @@ def _ugc_studio_bool_flag(value, *, default: bool = True) -> bool:
     return default
 
 
+UGC_VIDEO_ASPECT_RATIO = "9:16"
+
+
+def _ugc_video_aspect_ratio(*_ignored) -> str:
+    """Infinite UGC short-form video is always vertical 9:16 (ignore client/plan overrides)."""
+    return UGC_VIDEO_ASPECT_RATIO
+
+
+def _ugc_build_credit_estimate(body: dict, plan: dict | None = None) -> tuple[int, dict]:
+    """Estimate credits to charge for a UGC build (2× COGS via credits_pricing)."""
+    from credits_pricing import estimate_ugc_build_credits
+
+    plan = plan if isinstance(plan, dict) else {}
+    body = body if isinstance(body, dict) else {}
+    avatar_style = body.get("avatar_style") or plan.get("avatar_style") or "ugc_talking_head"
+    seedance_style_id = (body.get("seedance_style_id") or plan.get("seedance_style_id") or "").strip() or None
+    plan_sections = plan.get("sections") or []
+    plan_section_count = len(plan_sections) if plan_sections else 0
+    duration_s = int(
+        body.get("duration_s")
+        or plan.get("target_seconds")
+        or _ugc_default_duration_s(avatar_style)
+    )
+    num_sections = _ugc_resolve_num_sections(
+        avatar_style,
+        duration_s,
+        int(body.get("num_sections") or plan_section_count or 4),
+        seedance_style_id=seedance_style_id,
+    )
+    if plan_section_count > 1:
+        duration_s = max(duration_s, plan_section_count * 15)
+    section_dur = max(4.0, duration_s / max(1, num_sections))
+
+    skip_image_gen = body.get("skip_image_gen")
+    if skip_image_gen is None:
+        skip_image_gen = body.get("use_existing_refs_only")
+    if skip_image_gen is None:
+        skip_image_gen = bool(
+            body.get("reference_images")
+            or body.get("reference_media")
+            or body.get("face_reference")
+            or body.get("face_reference_media")
+            or body.get("clone_id")
+        )
+
+    video_model = body.get("video_model") or plan.get("video_model") or "seedance_2.0_fast"
+    image_model = body.get("image_model") or "gpt_image_2"
+    voice_model = body.get("voice_model") or "native"
+    use_native_audio = body.get("use_native_audio")
+    if use_native_audio is None:
+        vm = (video_model or "").lower()
+        use_native_audio = (
+            (voice_model or "native").lower() in ("native", "none", "")
+            or _ugc_is_seedance_video_model(vm)
+            or vm.startswith("kling")
+        )
+
+    include_plan_llm = not bool(plan_sections)
+    credits, est = estimate_ugc_build_credits(
+        num_sections=num_sections,
+        section_duration_s=section_dur,
+        video_model=video_model,
+        image_model=image_model,
+        skip_image_gen=bool(skip_image_gen),
+        use_native_audio=bool(use_native_audio),
+        voice_model=voice_model,
+        include_plan_llm=include_plan_llm,
+    )
+    return credits, est
+
+
 def _ugc_studio_section_video(
     img_path: Path,
     sec: dict,
@@ -4796,22 +4095,37 @@ def _ugc_studio_section_video(
     s1_section: dict | None = None,
 ) -> Path:
     """Animate still → clip; Seedance/Kling with optional native audio."""
-    from seedance_prompt_builder import finalize_section_prompt, is_full_seedance_prompt
+    from seedance_prompt_builder import (
+        apply_avatar_identity_prefix,
+        preview_prompt_from_section,
+        skill_v3_compliance_issues,
+    )
 
-    motion = sec.get("motion_prompt", "") or sec.get("script", "")
-    if avatar_identity_prefix:
-        motion = avatar_identity_prefix + motion
+    aspect = _ugc_video_aspect_ratio(aspect)
     if _ugc_is_seedance_video_model(video_model or ""):
-        if is_full_seedance_prompt(motion) or idx > 0 or total_segments > 1:
-            motion = finalize_section_prompt(
-                motion,
-                segment_index=idx,
-                total_segments=total_segments,
-                total_seconds=total_seconds,
-                seedance_style_id=sec.get("seedance_style_id") or seedance_style_id,
-                s1_section=s1_section,
+        motion = preview_prompt_from_section(
+            sec,
+            segment_index=idx,
+            total_segments=total_segments,
+            total_seconds=total_seconds,
+            seedance_style_id=sec.get("seedance_style_id") or seedance_style_id,
+            s1_section=s1_section,
+        )
+        if avatar_identity_prefix:
+            motion = apply_avatar_identity_prefix(motion, avatar_identity_prefix)
+        issues = skill_v3_compliance_issues(
+            motion,
+            format_mode="walking",
+            segment_index=idx,
+        )
+        if issues and idx <= 0:
+            logger.warning(
+                "ugc.seedance.skill_v3_compliance",
+                extra={"section_idx": idx, "issues": issues[:8]},
             )
-        elif use_native_audio:
+    else:
+        motion = sec.get("motion_prompt", "") or sec.get("script", "")
+        if use_native_audio:
             script = (sec.get("script") or "").strip()
             if script and '"' not in motion:
                 motion = f'{motion} The person says: "{script[:200]}"'
@@ -4838,7 +4152,7 @@ def _ugc_studio_section_video(
         seedance_kwargs: dict = {
             "duration": min(dur, max_d),
             "generate_audio": True,
-            "aspect": (aspect or "9:16").strip() or "9:16",
+            "aspect": aspect,
         }
         if reference_video_path and reference_video_path.exists():
             seedance_kwargs["reference_video_path"] = reference_video_path
@@ -4862,6 +4176,7 @@ def _ugc_studio_section_video(
             motion,
             out_path,
             duration=min(dur, 15),
+            aspect=aspect,
             generate_audio=bool(use_native_audio),
         )
     return out_path
@@ -4933,12 +4248,20 @@ def _ugc_studio_execute_build(
             skip_image_gen = True
         except Exception:
             pass
-    face_ref_path = _ugc_studio_resolve_face_ref_path({
+    face_payload = {
         "face_reference_media": face_reference_media,
         "face_reference": face_reference,
         "face_cutout": face_cutout,
-    })
+    }
+    face_requested = _ugc_studio_face_reference_requested(face_payload)
+    face_ref_path = _ugc_studio_resolve_face_ref_path(face_payload)
     has_explicit_face = bool(face_ref_path and face_ref_path.exists())
+    if face_requested and not has_explicit_face:
+        raise ValueError(
+            "Face reference was requested but the avatar image could not be loaded. "
+            "It may be missing from Supabase storage after redeploy — re-upload the actor photo "
+            "or confirm SUPABASE_URL and SUPABASE_SERVICE_KEY are set."
+        )
     if has_explicit_face:
         skip_image_gen = True
         ref_paths = [face_ref_path] + [
@@ -5010,9 +4333,9 @@ def _ugc_studio_execute_build(
         has_avatar_ref=bool(ref_paths),
         has_explicit_face=has_explicit_face,
     )
-    aspect = (
-        aspect_ratio or (plan or {}).get("aspect_ratio") or "9:16"
-    ).strip() or "9:16"
+    aspect = _ugc_video_aspect_ratio(
+        aspect_ratio or (plan or {}).get("aspect_ratio")
+    )
     is_clone_build = _ugc_is_clone_reel_build(plan, concept)
     if is_clone_build and has_explicit_face:
         from seedance_prompt_builder import is_full_seedance_prompt
@@ -5048,6 +4371,14 @@ def _ugc_studio_execute_build(
     anchor_clip: Path | None = None
     total_segments = len(sections)
     section_render_meta: list[dict] = []
+    scene_still, seedance_extra_refs = _ugc_resolve_seedance_ref_layout(
+        ref_paths, face_ref_path if has_explicit_face else None,
+    )
+    if has_explicit_face and seedance_extra_refs:
+        log(
+            f"[build] Avatar still as scene + {len(seedance_extra_refs)} extra ref(s) "
+            "(product @image_2) on every clip — not composited"
+        )
 
     for i, sec in enumerate(sections):
         label = sec.get("label", f"Section {i + 1}")
@@ -5064,6 +4395,7 @@ def _ugc_studio_execute_build(
                 skip_image_gen=bool(skip_image_gen),
                 reference_images=ref_paths,
                 out_dir=build_dir,
+                scene_still=scene_still,
             )
             if not img_path:
                 log("  Image skipped (no source)")
@@ -5095,11 +4427,14 @@ def _ugc_studio_execute_build(
         try:
             clip_meta: dict = {}
             face_for_video = face_ref_path if has_explicit_face else None
-            if face_for_video and _ugc_same_local_path(face_for_video, img_path):
-                # Atlas: one reference_images slot — actor headshot is @image_1, not dual scene+face.
+            if face_for_video and (
+                _ugc_same_local_path(face_for_video, img_path)
+                or (scene_still and _ugc_same_local_path(face_for_video, scene_still))
+            ):
+                # Avatar is the scene still (@image_1) — do not duplicate as face_image_path.
                 face_for_video = None
-            extra_refs = None
-            if ref_paths:
+            extra_refs = seedance_extra_refs or None
+            if extra_refs is None and ref_paths:
                 extra_refs = [
                     p for p in ref_paths
                     if not _ugc_same_local_path(p, img_path)
@@ -5171,16 +4506,26 @@ def _ugc_studio_execute_build(
         clone_id=clone_id,
         creative_score=creative_score,
     )
-    log(f"[build] Episode #{eid} ready")
+    ep_row = db.get_episode(eid) or {}
+    final_status = (ep_row.get("status") or "done").strip().lower()
+    if not clip_paths:
+        final_status = "failed"
+    log(f"[build] Episode #{eid} ready (status={final_status})")
     logger.info(
         "ugc.build.done",
         extra={
             "event": "ugc.build.done",
             "episode_id": eid,
             "user_id": uid,
+            "status": final_status,
         },
     )
-    return {"episode_id": eid, "logs": logs, "status": "done", "plan": plan}
+    return {
+        "episode_id": eid,
+        "logs": logs,
+        "status": final_status,
+        "plan": plan,
+    }
 
 
 def _ugc_studio_sse_stream(build_fn, user_id: int = 0):
@@ -5225,7 +4570,8 @@ def _ugc_studio_sse_stream(build_fn, user_id: int = 0):
 
     result = result_box.get("result") or {}
     eid = result.get("episode_id")
-    yield f"data: {_json.dumps({'log': f'[build] Episode #{eid} ready', 'done': True, 'status': 'done', 'episode_id': eid})}\n\n"
+    status = (result.get("status") or "done").strip().lower()
+    yield f"data: {_json.dumps({'log': f'[build] Episode #{eid} ready', 'done': True, 'status': status, 'episode_id': eid})}\n\n"
 
 
 def _ugc_studio_burn_captions_once(
@@ -5414,8 +4760,8 @@ def _ugc_studio_finalize_build(
     valid = [Path(p) for p in clip_paths if p and Path(p).exists()]
     if not valid:
         config["build_error"] = "No section clips were produced"
-        db.update_episode_config(eid, config)
-        db.update_episode(eid, status="failed")
+        db.update_episode_config_unscoped(eid, config)
+        db.update_episode_unscoped(eid, status="error")
         return eid
 
     from pipeline import concat_clips, normalize_portrait_video
@@ -5427,9 +4773,9 @@ def _ugc_studio_finalize_build(
     working = normalize_portrait_video(
         stitched, portrait, keep_audio=bool(use_native_audio),
     )
-    ugc_aspect = (
-        aspect_ratio or (plan or {}).get("aspect_ratio") or "9:16"
-    ).strip() or "9:16"
+    ugc_aspect = _ugc_video_aspect_ratio(
+        aspect_ratio or (plan or {}).get("aspect_ratio")
+    )
     config["format"] = ugc_aspect
     config["aspect_ratio"] = ugc_aspect
 
@@ -5470,8 +4816,12 @@ def _ugc_studio_finalize_build(
                 sel.get("mux_note")
                 or "Music bed could not be resolved for mux (check preview/full track on server)."
             )
-    db.update_episode_config(eid, config)
-    db.update_episode(eid, status="done", output_path=_persist_episode_output(eid, out_path))
+    db.update_episode_config_unscoped(eid, config)
+    db.update_episode_unscoped(
+        eid, status="done", output_path=_persist_episode_output(eid, out_path),
+    )
+    _set_episode_qa_status(eid, "pending")
+    _run_post_render_virality_qa(eid, out_path)
     return eid
 
 
@@ -5520,14 +4870,10 @@ def _operator_chat_reply(
     system = (
         "You are the Infinite UGC Operator — a friendly production assistant inside a UGC ad studio. "
         "Reply in 1–3 short paragraphs. Be conversational, not robotic. "
-        "You EXECUTE real production actions autonomously (no approval gates). You are NOT limited to brainstorming. "
-        "When users ask to build, generate, render, scrape, schedule, or run workflows — the system runs the matching "
-        "action automatically; encourage concrete commands rather than apologizing. "
-        "Never say you can only plan or chat. Never say you cannot generate videos. "
-        "Actions you can run include: "
-        f"{OPERATOR_EXECUTABLE_ACTIONS_DOC}. "
-        "High-value flows: ugc_quick_build / ugc_start_build (real Seedance build), ugc_run_pipeline, "
-        "generate_episode, scrape_content + analyze_scraped + remix_scraped, run_workflow, create_schedule. "
+        "This is Q&A chat mode only — do not claim you executed tools or started builds. "
+        "If the user asks you to build/generate/run/scrape/schedule, tell them you will run it and "
+        "ask them to enable Agentic mode or re-send the request as an explicit command (e.g. "
+        "\"quick build a UGC video from my concept\" or \"run full pipeline autopilot from my concept\"). "
         "SEEDANCE MULTI-CLIP: max 15s per clip. For 45s/60s videos use num_sections=3 or 4; segment 1 "
         "has camera lift, segments 2+ use full continuation prompts with @video_1 from the first clip. "
         "Face cutout dual-ref is Replicate-only (Atlas uses scene image only). "
@@ -5550,6 +4896,7 @@ def _operator_chat_reply(
         "When attached briefs are provided, reference them specifically. "
         "Only claim you already ran a tool if the user explicitly asked for that action in this turn. "
         f"\n\nCurrent context:\n{ctx_block}"
+        + _brand_kit_prompt_suffix()
     )
 
     if _operator_is_small_talk(prompt) and not attach_block:
@@ -5586,10 +4933,224 @@ def _operator_chat_reply(
         }
 
 
-OPERATOR_ATTACH_ALLOWED = frozenset({".txt", ".md", ".json", ".csv", ".pdf"})
+OPERATOR_ATTACH_DOC_EXTS = frozenset({".txt", ".md", ".json", ".csv", ".pdf"})
+OPERATOR_ATTACH_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+OPERATOR_ATTACH_VIDEO_EXTS = frozenset({".mp4", ".mov", ".webm"})
+OPERATOR_ATTACH_ALLOWED = OPERATOR_ATTACH_DOC_EXTS | OPERATOR_ATTACH_IMAGE_EXTS | OPERATOR_ATTACH_VIDEO_EXTS
 OPERATOR_ATTACH_MAX_BYTES = 5 * 1024 * 1024
+OPERATOR_ATTACH_VIDEO_MAX_BYTES = 20 * 1024 * 1024
 OPERATOR_ATTACH_MAX_CHARS = 120_000
 OPERATOR_ATTACH_PREVIEW_CHARS = 500
+
+
+def _operator_is_video_intent(prompt: str) -> bool:
+    """Broad NL intent for video generation (used to avoid chat-only fallthrough)."""
+    lower = (prompt or "").strip().lower()
+    if not lower:
+        return False
+    if re.search(r"\b(make|create|generate|build|render|produce|show)\b", lower) and re.search(
+        r"\b(video|ugc|ad|clip|reel|tiktok|short)\b", lower,
+    ):
+        return True
+    if re.search(r"\b(make|create|generate|build|render|produce|show)\b", lower) and any(
+        k in lower for k in ("ugc", "ad", "reel", "tiktok", "short", "clip")
+    ):
+        return True
+    # Common vague phrasing: "make me a video of a girl doing something"
+    if "make me a video" in lower or "create me a video" in lower:
+        return True
+    return False
+
+
+def _operator_clean_concept_from_prompt(prompt: str) -> str:
+    """Extract the core creative brief from meta phrasing."""
+    text = (prompt or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower().strip()
+    lowered = re.sub(r"^[\s,]*(please\s+)?", "", lowered)
+    lowered = re.sub(
+        r"^(make|create|generate|build|render|produce|show)\s+(me\s+)?(a\s+)?(quick\s+)?(ugc\s+)?(ad\s+)?(video|clip|reel)\s+(of|where|with)\s+",
+        "",
+        lowered,
+        flags=re.I,
+    )
+    lowered = re.sub(r"^(make|create|generate|build)\s+(it|this)\s*", "", lowered, flags=re.I)
+    concept = lowered.strip(" .,!?\n\t")
+    return concept or text
+
+
+def _operator_infer_gender_hint(prompt: str) -> str | None:
+    lower = (prompt or "").strip().lower()
+    if not lower:
+        return None
+    if any(k in lower for k in ("girl", "woman", "female", "she ", " her ", "hers")):
+        return "female"
+    if any(k in lower for k in ("boy", "man", "male", "he ", " him ", "his")):
+        return "male"
+    return None
+
+
+def _operator_pick_default_face_reference(
+    prompt: str,
+    context: dict | None,
+) -> tuple[str | None, str | None]:
+    """Return (face_reference_path, actor_id) if we can resolve a builtin avatar locally."""
+    ctx = context if isinstance(context, dict) else {}
+    if _ugc_studio_face_reference_requested(ctx):
+        return None, None
+    if any((ctx.get(k) or "").strip() for k in ("avatar_id", "actor_id")):
+        return None, None
+    gender = _operator_infer_gender_hint(prompt)
+    try:
+        import builtin_actors as _ba
+        actors = _ba.list_builtin_actors(include_missing_files=True)
+        if not actors:
+            return None, None
+        preferred = []
+        if gender:
+            preferred = [a for a in actors if str(a.get("gender") or "").strip().lower() == gender]
+        row = (preferred or actors)[0]
+        actor_id = str(row.get("id") or "").strip() or None
+        filename = str(row.get("filename") or "").strip()
+        if not filename:
+            return None, actor_id
+        fp = _ba.resolve_builtin_avatar_path(filename)
+        if fp and fp.is_file():
+            return str(fp), actor_id
+        return None, actor_id
+    except Exception:
+        return None, None
+
+
+def _operator_llm_route_action(
+    prompt: str,
+    context: dict | None,
+    attachments: list[dict] | None = None,
+) -> dict:
+    """LLM intent router for natural language prompts. Returns allowlisted action+payload."""
+    ctx = context if isinstance(context, dict) else {}
+    att_list = attachments if isinstance(attachments, list) else []
+    system = (
+        "You are an intent router for Infinite UGC Operator.\n"
+        "Choose exactly one action from this allowlist and return JSON only:\n"
+        f"{sorted(list(OPERATOR_ACTIONS.keys()))}\n\n"
+        "Return JSON: {\"action\":\"...\",\"input\":{...},\"reasoning\":\"...\"}.\n"
+        "Rules:\n"
+        "- Prefer ugc_quick_build for open-ended video generation requests.\n"
+        "- Use ugc_create_plan when the user asks for a storyboard/plan only.\n"
+        "- Use ugc_run_pipeline for \"autopilot\" / \"full pipeline\" intents.\n"
+        "- Use check_credits when asking about credits/usage/billing.\n"
+        "- Never return action \"chat\" if the user wants to build/generate a video.\n"
+        "- Keep input minimal and compatible with the action.\n"
+        + _brand_kit_prompt_suffix()
+    )
+    concept = _operator_clean_concept_from_prompt(prompt)
+    gender = _operator_infer_gender_hint(prompt)
+    ctx_bits = []
+    if ctx.get("concept"):
+        ctx_bits.append(f"Current concept: {str(ctx.get('concept'))[:200]}")
+    if ctx.get("studio_mode"):
+        ctx_bits.append(f"Studio mode: {ctx.get('studio_mode')}")
+    if gender:
+        ctx_bits.append(f"Actor hint: {gender}")
+    user_body = f"User prompt: {prompt.strip()}\nConcept candidate: {concept}"
+    if ctx_bits:
+        user_body += "\n\nContext:\n" + "\n".join(ctx_bits)
+    try:
+        from script_generator import call_llm
+        raw = (
+            _operator_llm_with_attachments(system, user_body, att_list, json_mode=True)
+            if att_list
+            else call_llm(
+                [{"role": "system", "content": system}, {"role": "user", "content": user_body}],
+                json_mode=True,
+            )
+        )
+        parsed = _json.loads(raw or "{}")
+    except Exception:
+        parsed = {}
+    action = str(parsed.get("action") or "").strip()
+    if action not in OPERATOR_ACTIONS or action == "chat":
+        if _operator_is_video_intent(prompt):
+            action = "ugc_quick_build"
+        else:
+            action = "chat"
+    inp = parsed.get("input") if isinstance(parsed.get("input"), dict) else {}
+    if action in ("ugc_quick_build", "ugc_start_build"):
+        inp.setdefault("concept", (ctx.get("concept") or concept or prompt).strip())
+        inp.setdefault("video_model", ctx.get("video_model") or "seedance_2.0_fast")
+        inp.setdefault("use_native_audio", ctx.get("use_native_audio", True))
+    return {"action": action, "input": inp, "reasoning": str(parsed.get("reasoning") or "")[:800]}
+
+
+def _operator_execute_agentic(
+    prompt: str,
+    context: dict | None,
+    attachments: list[dict] | None,
+    *,
+    run_id: int,
+    max_steps: int = 3,
+) -> dict:
+    """Server-side bounded agent loop (route → execute, with optional auto-continue)."""
+    ctx = context if isinstance(context, dict) else {}
+    att_list = attachments if isinstance(attachments, list) else []
+    steps = 0
+    last_action = None
+    last_result: dict | None = None
+
+    face_ref_path, actor_id = _operator_pick_default_face_reference(prompt, ctx)
+
+    while steps < max_steps:
+        steps += 1
+        route = _operator_llm_route_action(prompt, ctx, attachments=att_list)
+        action_name = str(route.get("action") or "").strip()
+        payload = route.get("input") if isinstance(route.get("input"), dict) else {}
+
+        payload = _operator_apply_ugc_context(payload, ctx)
+        payload = _apply_operator_payload(payload, action_name)
+        if att_list:
+            payload.setdefault("attachments", att_list)
+
+        if action_name in ("ugc_quick_build", "ugc_start_build"):
+            payload.setdefault("concept", _operator_clean_concept_from_prompt(prompt) or prompt)
+            payload.setdefault("operator_run_id", run_id)
+            if not _ugc_studio_face_reference_requested(payload):
+                if face_ref_path:
+                    payload.setdefault("face_reference", face_ref_path)
+                if actor_id:
+                    payload.setdefault("actor_id", actor_id)
+        if action_name == "chat":
+            # Guard: if we detected build intent, do not fall back to chat-only.
+            if _operator_is_video_intent(prompt):
+                action_name = "ugc_quick_build"
+                payload.setdefault("concept", _operator_clean_concept_from_prompt(prompt) or prompt)
+            else:
+                break
+
+        last_action = action_name
+        last_result = OPERATOR_ACTIONS[action_name](payload)
+        if (
+            action_name == "ugc_create_plan"
+            and isinstance(last_result, dict)
+            and last_result.get("plan")
+            and _operator_is_video_intent(prompt)
+        ):
+            plan_obj = last_result.get("plan")
+            prompt = prompt  # keep same user intent
+            ctx = {**ctx, "plan": plan_obj, "studio_mode": "build"}
+            # Next loop: router will usually choose ugc_run_pipeline; if it doesn't, we stop after max_steps.
+            continue
+        break
+
+    out = last_result if isinstance(last_result, dict) else {"message": "Done."}
+    if last_action and "message" not in out:
+        out = {**out, "message": f"Executed {last_action}."}
+    if actor_id and "actor_id" not in out:
+        out["actor_id"] = actor_id
+    out["agentic"] = True
+    out["agentic_steps"] = steps
+    return {"action": last_action or "chat", "result": out}
 
 
 def _operator_attach_meta_path(user_id: int, attachment_id: str) -> Path:
@@ -5623,6 +5184,40 @@ def _operator_extract_file_text(path: Path, ext: str) -> str:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
+def _operator_attach_image_is_valid(blob: bytes) -> bool:
+    if len(blob) < 12:
+        return False
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if blob[:3] == b"\xff\xd8\xff":
+        return True
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def _operator_attach_public_url(user_id: int, attachment_id: str, stored_path: Path, ext: str) -> str | None:
+    try:
+        import storage as st
+        rel = f"operator/{user_id}/{attachment_id}{ext}"
+        public = st.upload_local_file(
+            st.BUCKET_UPLOADS,
+            stored_path,
+            rel,
+            content_type=_avatar_mimetype(stored_path.name),
+        )
+        if st.is_http_url(public):
+            return public
+    except Exception as exc:
+        logger.warning(
+            "operator.attach_upload_failed user=%s id=%s err=%s",
+            user_id,
+            attachment_id,
+            str(exc)[:200],
+        )
+    return None
+
+
 def _operator_save_attachment(user_id: int, file_storage) -> dict:
     if not file_storage or not file_storage.filename:
         raise ValueError("file required")
@@ -5633,40 +5228,70 @@ def _operator_save_attachment(user_id: int, file_storage) -> dict:
             f"Unsupported type {ext or '(none)'}. Allowed: {', '.join(sorted(OPERATOR_ATTACH_ALLOWED))}"
         )
     blob = file_storage.read()
-    if len(blob) > OPERATOR_ATTACH_MAX_BYTES:
-        raise ValueError("File too large (max 5 MB)")
+    max_bytes = (
+        OPERATOR_ATTACH_VIDEO_MAX_BYTES
+        if ext in OPERATOR_ATTACH_VIDEO_EXTS
+        else OPERATOR_ATTACH_MAX_BYTES
+    )
+    if len(blob) > max_bytes:
+        cap_mb = max_bytes // (1024 * 1024)
+        raise ValueError(f"File too large (max {cap_mb} MB)")
     attachment_id = _uuid.uuid4().hex
     user_dir = OPERATOR_ATTACH_DIR / str(user_id)
     user_dir.mkdir(parents=True, exist_ok=True)
     stored_path = user_dir / f"{attachment_id}{ext}"
     stored_path.write_bytes(blob)
-    try:
-        text = _operator_extract_file_text(stored_path, ext)
-    except Exception as exc:
-        stored_path.unlink(missing_ok=True)
-        raise ValueError(str(exc)) from exc
+
+    kind = "file"
+    public_url: str | None = None
+    if ext in OPERATOR_ATTACH_IMAGE_EXTS:
+        if not _operator_attach_image_is_valid(blob):
+            stored_path.unlink(missing_ok=True)
+            raise ValueError("Invalid image — use JPEG, PNG, or WebP under 5 MB")
+        kind = "image"
+        public_url = _operator_attach_public_url(user_id, attachment_id, stored_path, ext)
+        text = f"[Image attachment: {filename}]"
+        if public_url:
+            text += f"\npublic_url: {public_url}"
+    elif ext in OPERATOR_ATTACH_VIDEO_EXTS:
+        kind = "video"
+        text = f"[Video reference: {filename}]"
+    else:
+        try:
+            text = _operator_extract_file_text(stored_path, ext)
+        except Exception as exc:
+            stored_path.unlink(missing_ok=True)
+            raise ValueError(str(exc)) from exc
+
     text = (text or "").strip()[:OPERATOR_ATTACH_MAX_CHARS]
     meta = {
         "attachment_id": attachment_id,
         "filename": filename,
         "ext": ext,
+        "kind": kind,
         "char_count": len(text),
         "text": text,
         "user_id": user_id,
         "created_at": int(_time.time()),
     }
+    if public_url:
+        meta["public_url"] = public_url
     _operator_attach_meta_path(user_id, attachment_id).write_text(
         _json.dumps(meta), encoding="utf-8",
     )
     preview = text[:OPERATOR_ATTACH_PREVIEW_CHARS]
     if len(text) > OPERATOR_ATTACH_PREVIEW_CHARS:
         preview += "…"
-    return {
+    out = {
         "attachment_id": attachment_id,
         "filename": filename,
+        "kind": kind,
         "text_preview": preview,
         "char_count": len(text),
     }
+    if public_url:
+        out["public_url"] = public_url
+    return out
 
 
 def _operator_load_attachment(user_id: int, attachment_id: str) -> dict | None:
@@ -5697,20 +5322,29 @@ def _operator_resolve_attachments(
             return
         text = (item.get("text") or "").strip()
         filename = (item.get("filename") or "attachment").strip()
-        if not text and aid:
+        kind = (item.get("kind") or "").strip()
+        public_url = (item.get("public_url") or "").strip()
+        if aid and (not text or not kind or not public_url):
             loaded = _operator_load_attachment(user_id, aid)
             if loaded:
-                text = (loaded.get("text") or "").strip()
+                text = text or (loaded.get("text") or "").strip()
                 filename = loaded.get("filename") or filename
+                kind = kind or str(loaded.get("kind") or "").strip()
+                public_url = public_url or str(loaded.get("public_url") or "").strip()
         if not text:
             return
         if aid:
             seen.add(aid)
-        resolved.append({
+        entry = {
             "id": aid or _uuid.uuid4().hex[:12],
             "filename": filename,
             "text": text[:OPERATOR_ATTACH_MAX_CHARS],
-        })
+        }
+        if kind:
+            entry["kind"] = kind
+        if public_url:
+            entry["public_url"] = public_url
+        resolved.append(entry)
 
     ctx = ugc_context if isinstance(ugc_context, dict) else {}
     for key in ("attachments",):
@@ -6419,10 +6053,47 @@ def _operator_action_generate_hooks(payload: dict) -> dict:
     n = max(1, min(int(payload.get("n", 5)), 8))
     if not concept:
         raise ValueError("concept required")
-    variants = []
-    for idx in range(n):
-        hook = f"{concept} — hook angle {idx + 1}"
-        variants.append({"hook": hook, "score_estimate": _score_hook(hook)})
+    from script_generator import call_llm, llm_available
+    import prompt_kb
+    from virality_scoring.hooks import score_hooks_with_llm
+
+    if not llm_available():
+        raise ValueError("LLM not available")
+
+    studio = str(payload.get("studio") or "ugc")
+    client_id = payload.get("client_id")
+    if client_id is not None:
+        try:
+            client_id = int(client_id)
+        except (TypeError, ValueError):
+            client_id = None
+
+    ctx = prompt_kb.system_context_for(studio, max_chars=4000)
+    feedback = prompt_kb.feedback_learnings_block(max_chars=600)
+    prompt = (
+        f"{ctx}\n\n{feedback}\n\n"
+        f"You are a viral hook writer. Generate {n} distinct opening hooks "
+        f"for this concept (each one 8-15 words, no preamble):\n\n"
+        f"CONCEPT: {concept}\n\n"
+        f"Return ONLY a JSON array of strings. Example: [\"hook 1\", \"hook 2\"]"
+    )
+    raw = call_llm(
+        [{"role": "user", "content": prompt}],
+        json_mode=False,
+        temperature=0.95,
+        max_tokens=600,
+    )
+    m = re.search(r'\[.*\]', raw, re.DOTALL)
+    hooks = _json.loads(m.group(0)) if m else []
+    hooks = [str(h).strip().strip('"').strip("'") for h in hooks[:n] if str(h).strip()]
+
+    variants = score_hooks_with_llm(
+        hooks,
+        concept=concept,
+        studio=studio,
+        threshold=_virality_threshold(),
+        client_id=client_id,
+    )
     return {"variants": variants}
 
 
@@ -6557,33 +6228,105 @@ def _operator_ugc_build_kwargs(payload: dict) -> tuple[str, dict]:
         "plan": payload.get("plan"),
         "seedance_style_id": seedance_style_id,
         "anchor_video_ref": payload.get("anchor_video_ref", True),
-        "aspect_ratio": (
-            payload.get("aspect_ratio") or payload.get("format") or "9:16"
+        "aspect_ratio": _ugc_video_aspect_ratio(
+            payload.get("aspect_ratio") or payload.get("format")
         ),
     }
 
 
-def _operator_start_ugc_build_thread(uid: int, concept: str, build_kwargs: dict) -> None:
+def _operator_start_ugc_build_thread(
+    uid: int,
+    concept: str,
+    build_kwargs: dict,
+    *,
+    operator_run_id: int | None = None,
+    operator_action_name: str = "ugc_start_build",
+) -> None:
     def _worker() -> None:
         import auth as _auth
         _auth.set_current_user(uid)
         try:
-            _ugc_studio_execute_build(concept, **build_kwargs)
+            build_result = _ugc_studio_execute_build(concept, **build_kwargs)
+            if operator_run_id and isinstance(build_result, dict):
+                eid = build_result.get("episode_id")
+                st = (build_result.get("status") or "done").strip().lower()
+                result_payload = {
+                    "episode_id": eid,
+                    "status": st,
+                    "message": f"Build finished — episode #{eid} ({st}).",
+                    "build_in_progress": False,
+                }
+                run_status = "done" if st == "done" else "failed"
+                try:
+                    db.update_operator_run(
+                        operator_run_id,
+                        status=run_status,
+                        result=result_payload,
+                    )
+                    db.log_operator_action(
+                        operator_run_id,
+                        action_name=operator_action_name,
+                        action_status=run_status,
+                        action_output=result_payload,
+                        requires_approval=False,
+                        approved=False,
+                    )
+                    if eid and st == "done":
+                        _notify(
+                            uid,
+                            "operator.done",
+                            f"UGC build ready — episode #{eid}",
+                            {
+                                "run_id": operator_run_id,
+                                "episode_id": eid,
+                                "action": operator_action_name,
+                            },
+                        )
+                except Exception:
+                    pass
         except Exception as exc:
-            print(f"[operator_ugc_build] failed: {exc}")
+            err = str(exc)
+            print(f"[operator_ugc_build] failed: {err}")
+            if operator_run_id:
+                try:
+                    db.update_operator_run(operator_run_id, status="failed", error=err)
+                    db.log_operator_action(
+                        operator_run_id,
+                        action_name=operator_action_name,
+                        action_status="failed",
+                        action_input={"concept": concept, **build_kwargs},
+                        error=err,
+                        requires_approval=False,
+                        approved=False,
+                    )
+                    _notify(
+                        uid,
+                        "operator.failed",
+                        f"Operator {operator_action_name} failed (run #{operator_run_id})",
+                        {"run_id": operator_run_id, "action": operator_action_name, "error": err[:500]},
+                    )
+                except Exception:
+                    pass
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
 def _operator_action_ugc_start_build(payload: dict) -> dict:
     concept, build_kwargs = _operator_ugc_build_kwargs(payload)
-    _operator_start_ugc_build_thread(g.user_id, concept, build_kwargs)
+    _operator_start_ugc_build_thread(
+        g.user_id,
+        concept,
+        build_kwargs,
+        operator_run_id=int(payload.get("operator_run_id") or 0) or None,
+        operator_action_name="ugc_start_build",
+    )
     return {
         "message": (
             f"Building video from your concept ({build_kwargs['num_sections']} sections, "
             f"{build_kwargs['video_model']})."
         ),
         "concept": concept,
+        "build_in_progress": True,
         "auto_generate": True,
         "navigate": {
             "mode": "build",
@@ -6778,15 +6521,7 @@ def _operator_action_ugc_navigate(payload: dict) -> dict:
 
 
 def _operator_action_check_credits(_payload: dict) -> dict:
-    plan = _billing.get_user_plan(g.user_id)
-    limits = _billing.get_plan_limits(plan)
-    usage = {}
-    for resource in ("episodes", "creatives", "ai_cost"):
-        try:
-            usage[resource] = _billing.check_usage(g.user_id, resource)
-        except Exception:
-            usage[resource] = {}
-    return {"plan": plan, "limits": limits, "usage": usage}
+    return {"plan": "selfhosted", "limits": {}, "usage": {}}
 
 
 def _operator_action_list_episodes(payload: dict) -> dict:
@@ -6997,15 +6732,18 @@ def _operator_action_one_brief_v2(payload: dict) -> dict:
         except Exception:
             pass
         scored.append(idea)
+    seedance_prompt = (analysis.get("seedance_prompt") or "").strip()
+    nav_concept = seedance_prompt or concept
     return {
         "analysis": analysis,
         "ideas": scored,
         "concept": concept,
+        "seedance_prompt": seedance_prompt or None,
         "navigate": {
             "path": "/studio",
-            "mode": "plan",
-            "message": "One-Brief research complete — review ideas and plan.",
-            "concept": concept,
+            "mode": "build",
+            "message": "One-Brief ready — Seedance prompt loaded in Build.",
+            "concept": nav_concept,
         },
     }
 
@@ -7828,6 +7566,7 @@ def _operator_action_analyze_attachments(payload: dict) -> dict:
         '"recommended_formats":[{"format_id":"","rationale":""}],'
         '"recommended_schedules":[{"name":"","schedule_kind":"daily|weekly","rationale":""}],'
         '"next_actions":[""]}'
+        + _brand_kit_prompt_suffix()
     )
     try:
         raw = _operator_llm_with_attachments(system, prompt, attachments, json_mode=True)
@@ -7860,6 +7599,7 @@ def _operator_action_create_workflow_from_brief(payload: dict) -> dict:
         '"concept":"","target_seconds":20,"ai_model":"seedance","output_format":"tiktok",'
         '"content_format":""},"steps":[{"type":"set_field|prepend_concept|append_concept|set_title_prefix",'
         '"field":"","value":""}]}'
+        + _brand_kit_prompt_suffix()
     )
     name = "Brief Workflow"
     description = ""
@@ -7910,6 +7650,7 @@ def _operator_action_create_pipeline_from_brief(payload: dict) -> dict:
         "You are a UGC pipeline architect. Output JSON only with shape: "
         '{"name":"","description":"","concept":"","avatar_style":"ugc_talking_head","'
         'num_sections":3,"auto_edit":true,"sections":[{"script":"","motion_prompt":"","duration_s":15}]}.'
+        + _brand_kit_prompt_suffix()
     )
     parsed: dict = {}
     try:
@@ -8242,14 +7983,21 @@ def _operator_action_url_to_ad_generate(payload: dict) -> dict:
     if not url:
         raise ValueError("url required")
     analysis = _url_to_ad_analysis(url)
+    seedance_prompt = (analysis.get("seedance_prompt") or "").strip()
+    product_name = (analysis.get("product_name") or url)[:120]
     out = {
         "analysis": analysis,
         "url": url,
-        "message": "URL analyzed — review hooks and angles.",
+        "seedance_prompt": seedance_prompt or None,
+        "message": (
+            "URL analyzed — Seedance prompt ready. Open URL → Ad to pick avatar + product ref."
+            if seedance_prompt
+            else "URL analyzed — review hooks and angles."
+        ),
         "navigate": {
             "path": "/url-to-ad",
-            "message": "Open URL → Ad to refine and build creatives.",
-            "concept": (analysis.get("product_name") or url)[:120],
+            "message": "Open URL → Ad to pick avatar, product image, and open Studio Build.",
+            "concept": seedance_prompt or product_name,
         },
     }
     if analysis.get("product_image_url"):
@@ -8258,7 +8006,7 @@ def _operator_action_url_to_ad_generate(payload: dict) -> dict:
             {
                 "type": "image",
                 "url": analysis["product_image_url"],
-                "label": (analysis.get("product_name") or "Product")[:80],
+                "label": product_name[:80],
             }
         ]
     return out
@@ -8414,7 +8162,7 @@ def _operator_action_run_sequence(payload: dict) -> dict:
             "generated": 0,
             "message": "No beats need image generation.",
         }
-    api_key = os.environ.get("OPENAI_API_KEY")
+    api_key = byok.get("OPENAI_API_KEY")
     if not api_key:
         raise ValueError("OPENAI_API_KEY not set")
     import openai
@@ -8916,7 +8664,7 @@ def api_operator_run_actions(rid):
 @app.post("/api/operator/attachments")
 @require_auth
 def api_operator_upload_attachment():
-    """Upload a brief file for Operator analysis (txt, md, json, csv, pdf)."""
+    """Upload brief, avatar image, or video reference for Operator (docs, PNG/JPG/WebP, MP4/MOV/WebM)."""
     f = request.files.get("file")
     if not f:
         return {"error": "file required"}, 400
@@ -8969,6 +8717,7 @@ def api_operator_execute():
     if not isinstance(payload, dict):
         payload = {}
     ugc_context = body.get("context") if isinstance(body.get("context"), dict) else {}
+    agentic = bool(body.get("agentic"))
     run_id = int(body.get("run_id") or 0)
     attachments = _operator_resolve_attachments(body, g.user_id, ugc_context)
 
@@ -8990,6 +8739,12 @@ def api_operator_execute():
             action_name, inferred_payload = _operator_infer_action(
                 prompt, ugc_context, attachments=attachments or None,
             )
+            # Prefer LLM routing for natural language that would otherwise fall back to chat,
+            # or whenever the prompt looks like a video/build intent.
+            if agentic or action_name == "chat" or _operator_is_video_intent(prompt):
+                routed = _operator_llm_route_action(prompt, ugc_context, attachments=attachments or None)
+                action_name = str(routed.get("action") or action_name).strip() or action_name
+                inferred_payload = routed.get("input") if isinstance(routed.get("input"), dict) else inferred_payload
             payload = _operator_strip_null_payload({**inferred_payload, **payload})
         payload = _operator_apply_ugc_context(payload, ugc_context)
         payload = _apply_operator_payload(payload, action_name)
@@ -9012,10 +8767,18 @@ def api_operator_execute():
     payload = _apply_operator_payload(payload, action_name)
     if attachments and "attachments" not in payload:
         payload["attachments"] = attachments
+    if action_name == "chat" and (agentic or _operator_is_video_intent(prompt)):
+        # Guard: never fall through to chat-only if intent is build/generate.
+        action_name = "ugc_quick_build"
+        payload = {**payload, "concept": (ugc_context.get("concept") or _operator_clean_concept_from_prompt(prompt) or prompt).strip()}
     if action_name == "chat":
         payload = {**payload, "prompt": prompt, "context": ugc_context}
     elif prompt and "prompt" not in payload:
         payload["prompt"] = prompt
+
+    # Let build actions report failures against this operator run.
+    if action_name in ("ugc_quick_build", "ugc_start_build"):
+        payload.setdefault("operator_run_id", run_id)
 
     if action_name not in OPERATOR_ACTIONS:
         return {"error": f"Unsupported action: {action_name}"}, 400
@@ -9023,10 +8786,20 @@ def api_operator_execute():
         return {"error": f"Action '{action_name}' requires higher role"}, 403
 
     try:
-        result = OPERATOR_ACTIONS[action_name](payload)
+        if agentic and prompt and not body.get("action"):
+            executed = _operator_execute_agentic(prompt, ugc_context, attachments or None, run_id=run_id)
+            action_name = executed.get("action") or action_name
+            result = executed.get("result") or {}
+        else:
+            result = OPERATOR_ACTIONS[action_name](payload)
+        run_status = "done"
+        action_status = "done"
+        if action_name in ("ugc_quick_build", "ugc_start_build") and isinstance(result, dict) and result.get("build_in_progress"):
+            run_status = "running"
+            action_status = "running"
         db.update_operator_run(
             run_id,
-            status="done",
+            status=run_status,
             action_name=action_name,
             approved=False,
             result=result,
@@ -9034,7 +8807,7 @@ def api_operator_execute():
         db.log_operator_action(
             run_id,
             action_name=action_name,
-            action_status="done",
+            action_status=action_status,
             action_input=payload,
             action_output=result,
             requires_approval=False,
@@ -9078,7 +8851,7 @@ def api_operator_execute():
         return jsonify(
             {
                 "run_id": run_id,
-                "status": "done",
+                "status": run_status,
                 "action": action_name,
                 "result": result,
                 "operator_autonomy": OPERATOR_AUTONOMY,
@@ -9274,6 +9047,9 @@ def _episode_remote_output_url(ep: dict | None) -> str | None:
     if not ep:
         return None
     cfg = ep.get("config") or {}
+    storage_url = (cfg.get("storage_output_url") or "").strip()
+    if storage_url.startswith("http"):
+        return storage_url
     for key in ("remote_output_url", "seedance_output_url", "atlas_output_url"):
         url = (cfg.get(key) or "").strip()
         if url.startswith("http"):
@@ -9312,6 +9088,56 @@ def _recover_episode_output_file(eid: int, remote_url: str) -> Path | None:
             eid, str(exc)[:300],
         )
         return None
+
+
+def _resolve_episode_video_source(eid: int, ep: dict) -> str | Path | None:
+    """Local MP4 path or remote URL suitable for Gemini video scoring."""
+    local = _resolve_episode_output_file(eid, ep.get("output_path"))
+    if local:
+        return local
+
+    op = (ep.get("output_path") or "").strip()
+    if op.startswith("http://") or op.startswith("https://"):
+        return op
+
+    remote = _episode_remote_output_url(ep)
+    if remote:
+        recovered = _recover_episode_output_file(eid, remote)
+        if recovered:
+            return recovered
+        return remote
+
+    playback = _episode_playback_url(ep, probe_remote=False)
+    if playback and playback.startswith("http"):
+        return playback
+    return None
+
+
+def _virality_score_is_stale_placeholder(ep: dict, score: dict | None) -> bool:
+    """Detect script scores computed from recovered placeholder metadata."""
+    if not isinstance(score, dict) or score.get("watched_video"):
+        return False
+    from virality_scoring.episode import build_script_text, _parse_episode_config
+
+    cfg = _parse_episode_config(ep)
+    if cfg.get("recovered_from_storage"):
+        return True
+    if build_script_text(ep):
+        return False
+    suggestion = str(score.get("suggestion") or "").lower()
+    flaws = score.get("flaws") or []
+    for flaw in flaws:
+        if not isinstance(flaw, dict):
+            continue
+        text = " ".join(
+            str(flaw.get(k) or "")
+            for k in ("title", "evidence", "fix", "category")
+        ).lower()
+        if "no product" in text or "recovered ugc build" in text:
+            return True
+    if "recovered ugc build" in suggestion:
+        return True
+    return False
 
 
 def _resolve_episode_output_file(eid: int, raw_path: str | None) -> Path | None:
@@ -9418,14 +9244,22 @@ def api_music_suggest():
 
     from music_selection import suggest_music
     youtube_url = (body.get("youtube_url") or body.get("full_track_url") or "").strip() or None
-    result = suggest_music(
-        genres,
-        duration_s=duration_s,
-        vibe=vibe,
-        video_path=str(resolved) if resolved else None,
-        youtube_url=youtube_url,
-        allow_demo_fallback=allow_demo,
-    )
+    try:
+        result = suggest_music(
+            genres,
+            duration_s=duration_s,
+            vibe=vibe,
+            video_path=str(resolved) if resolved else None,
+            youtube_url=youtube_url,
+            allow_demo_fallback=allow_demo,
+        )
+    except Exception as exc:
+        logger.exception("music_suggest_failed genres=%s", genres)
+        return jsonify({
+            "error": f"Music suggest failed: {str(exc)[:300]}",
+            "ok": False,
+        }), 500
+
     if result.get("error"):
         status = 503 if result.get("requires_spotify") else 400
         return jsonify(result), status
@@ -9440,14 +9274,17 @@ def api_music_suggest():
         result["video_path"] = str(resolved.relative_to(ROOT)).replace("\\", "/")
 
     if resolved and auto_volume:
-        from music_volume_analyzer import analyze_video_for_music_volume
-        vol_analysis = analyze_video_for_music_volume(resolved)
-        result["volume_analysis"] = vol_analysis
-        if vol_analysis.get("ok"):
-            result["recommended_volume"] = vol_analysis["recommended_volume"]
-            result["volume_reason"] = vol_analysis.get("reason")
-            result["has_speech"] = vol_analysis.get("has_speech")
-            result["measured_lufs"] = vol_analysis.get("measured_lufs")
+        try:
+            from music_volume_analyzer import analyze_video_for_music_volume
+            vol_analysis = analyze_video_for_music_volume(resolved)
+            result["volume_analysis"] = vol_analysis
+            if vol_analysis.get("ok"):
+                result["recommended_volume"] = vol_analysis["recommended_volume"]
+                result["volume_reason"] = vol_analysis.get("reason")
+                result["has_speech"] = vol_analysis.get("has_speech")
+                result["measured_lufs"] = vol_analysis.get("measured_lufs")
+        except Exception as exc:
+            logger.warning("music_volume_analysis_failed: %s", exc)
 
     return jsonify(result)
 
@@ -9476,15 +9313,39 @@ def api_music_resolve_full():
         title=title,
         spotify_id=str(spotify_id).replace("spotify_", "") if spotify_id else None,
         youtube_url=youtube_url or None,
+        expected_duration_s=float(body.get("expected_duration_s") or 0) or None,
     )
     if result.get("ok") and result.get("path"):
-        from music import MUSIC_DIR
+        from music_full_track import full_track_relative_path
         p = Path(result["path"])
-        try:
-            result["full_track_path"] = str(p.relative_to(MUSIC_DIR)).replace("\\", "/")
-        except ValueError:
-            result["full_track_path"] = None
+        result["full_track_path"] = result.get("full_track_path") or full_track_relative_path(p)
     return jsonify(result)
+
+
+@app.get("/api/music/library/<path:relpath>")
+def api_music_library_file(relpath: str):
+    """Stream a cached music_library file (full tracks, segments, previews)."""
+    if not relpath or ".." in relpath or relpath.startswith(("/", "\\")):
+        return {"error": "invalid path"}, 400
+    from music import MUSIC_DIR
+
+    root = MUSIC_DIR.resolve()
+    path = (MUSIC_DIR / relpath).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return {"error": "invalid path"}, 400
+    if not path.is_file():
+        return {"error": "not found"}, 404
+    ext = path.suffix.lower()
+    mime = {
+        ".m4a": "audio/mp4",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".aac": "audio/aac",
+        ".ogg": "audio/ogg",
+    }.get(ext, "application/octet-stream")
+    return send_file(str(path), mimetype=mime, as_attachment=False, download_name=path.name)
 
 
 # ---------- UGC Studio (ASK / PLAN / BUILD) ----------
@@ -9722,17 +9583,36 @@ def api_ugc_studio_build():
     if not plan or not plan.get("sections"):
         return {"error": "plan with sections required"}, 400
 
+    creative_score = body.get("creative_score")
+    if isinstance(creative_score, str):
+        try:
+            creative_score = _json.loads(creative_score)
+        except (_json.JSONDecodeError, TypeError):
+            creative_score = None
+    force_build = bool(body.get("force_build"))
+    gate_ok, gate_msg = _ugc_pre_render_score_gate(
+        creative_score if isinstance(creative_score, dict) else None,
+        force_build=force_build,
+    )
+    if not gate_ok:
+        return jsonify({"error": gate_msg, "creative_score": creative_score}), 403
+
     charge_key = (
         body.get("charge_id")
         or request.headers.get("Idempotency-Key")
         or f"ugc-build-{g.user_id}-{_uuid.uuid4().hex[:12]}"
     )
+    build_credits, build_cost_est = _ugc_build_credit_estimate(body, plan)
     ok, msg, code, extra = _charge_generation_credits(
+        amount=build_credits,
+        cost_usd=build_cost_est.get("cogs_usd"),
         idempotency_key=charge_key,
         reference_id=str(plan.get("id") or ""),
     )
     if not ok:
         return jsonify({"error": msg, **extra}), code
+    extra["credits_charged"] = build_credits
+    extra["cost_estimate_usd"] = build_cost_est.get("cogs_usd")
 
     uid = g.user_id
     music_selection = body.get("music_selection")
@@ -9751,9 +9631,9 @@ def api_ugc_studio_build():
     face_cutout = body.get("face_cutout")
     auto_face_cutout = body.get("auto_face_cutout")
     auto_edit = _ugc_studio_bool_flag(body.get("auto_edit"), default=True)
-    aspect_ratio = (
-        body.get("aspect_ratio") or body.get("format") or plan.get("aspect_ratio") or "9:16"
-    ).strip() or "9:16"
+    aspect_ratio = _ugc_video_aspect_ratio(
+        body.get("aspect_ratio") or body.get("format") or plan.get("aspect_ratio")
+    )
     plan_avatar = plan.get("avatar_style", "ugc_talking_head")
     seedance_style_id = (
         body.get("seedance_style_id") or plan.get("seedance_style_id") or ""
@@ -9764,12 +9644,6 @@ def api_ugc_studio_build():
             clone_id = int(clone_id)
         except (TypeError, ValueError):
             clone_id = None
-    creative_score = body.get("creative_score")
-    if isinstance(creative_score, str):
-        try:
-            creative_score = _json.loads(creative_score)
-        except (_json.JSONDecodeError, TypeError):
-            creative_score = None
     plan_section_count = len(plan.get("sections") or [])
     if plan_section_count > 1:
         duration_s = max(
@@ -9789,6 +9663,7 @@ def api_ugc_studio_build():
         int(body.get("num_sections") or plan_section_count or 4),
         seedance_style_id=seedance_style_id,
     )
+    _log_generation_analytics("ugc_build_start", body=body, plan=plan)
 
     def _generate():
         import auth as _auth
@@ -9840,17 +9715,36 @@ def api_ugc_studio_quick_build():
     if not concept:
         return {"error": "concept required"}, 400
 
+    creative_score = body.get("creative_score")
+    if isinstance(creative_score, str):
+        try:
+            creative_score = _json.loads(creative_score)
+        except (_json.JSONDecodeError, TypeError):
+            creative_score = None
+    force_build = bool(body.get("force_build"))
+    gate_ok, gate_msg = _ugc_pre_render_score_gate(
+        creative_score if isinstance(creative_score, dict) else None,
+        force_build=force_build,
+    )
+    if not gate_ok:
+        return jsonify({"error": gate_msg, "creative_score": creative_score}), 403
+
     charge_key = (
         body.get("charge_id")
         or request.headers.get("Idempotency-Key")
         or f"ugc-quick-{g.user_id}-{_uuid.uuid4().hex[:12]}"
     )
+    build_credits, build_cost_est = _ugc_build_credit_estimate(body)
     ok, msg, code, extra = _charge_generation_credits(
+        amount=build_credits,
+        cost_usd=build_cost_est.get("cogs_usd"),
         idempotency_key=charge_key,
         reference_id=concept[:64],
     )
     if not ok:
         return jsonify({"error": msg, **extra}), code
+    extra["credits_charged"] = build_credits
+    extra["cost_estimate_usd"] = build_cost_est.get("cogs_usd")
 
     avatar_style = body.get("avatar_style", "ugc_talking_head")
     seedance_style_id = (body.get("seedance_style_id") or "").strip() or None
@@ -9876,20 +9770,17 @@ def api_ugc_studio_quick_build():
     face_cutout = body.get("face_cutout")
     auto_face_cutout = body.get("auto_face_cutout")
     auto_edit = _ugc_studio_bool_flag(body.get("auto_edit"), default=True)
-    aspect_ratio = (body.get("aspect_ratio") or body.get("format") or "9:16").strip() or "9:16"
+    aspect_ratio = _ugc_video_aspect_ratio(
+        body.get("aspect_ratio") or body.get("format")
+    )
     clone_id = body.get("clone_id")
     if clone_id is not None and clone_id != "":
         try:
             clone_id = int(clone_id)
         except (TypeError, ValueError):
             clone_id = None
-    creative_score = body.get("creative_score")
-    if isinstance(creative_score, str):
-        try:
-            creative_score = _json.loads(creative_score)
-        except (_json.JSONDecodeError, TypeError):
-            creative_score = None
     uid = g.user_id
+    _log_generation_analytics("ugc_quick_build_start", body=body)
 
     def _generate():
         import auth as _auth
@@ -9943,6 +9834,14 @@ def api_ugc_studio_slideshow():
     concept = (body.get("concept") or body.get("prompt") or "").strip()
     if not concept:
         return {"error": "concept required"}, 400
+    slide_count = int(body.get("slide_count") or 5)
+    platform = body.get("platform") or "ig_carousel"
+    logger.info(
+        "slideshow_start user_id=%s slide_count=%s platform=%s",
+        getattr(g, "user_id", 0),
+        slide_count,
+        platform,
+    )
     try:
         import slideshow_generator
 
@@ -9950,8 +9849,8 @@ def api_ugc_studio_slideshow():
         ref_url = (body.get("reference_image_url") or "").strip() or None
         result = slideshow_generator.generate_slideshow(
             concept,
-            slide_count=int(body.get("slide_count") or 5),
-            platform=body.get("platform") or "ig_carousel",
+            slide_count=slide_count,
+            platform=platform,
             name=(body.get("name") or "").strip() or None,
             folder_id=body.get("folder_id"),
             reference_image_url=ref_url if not ref_path else None,
@@ -9960,10 +9859,19 @@ def api_ugc_studio_slideshow():
             repo_root=Path(__file__).parent,
         )
         result["reference_resolved"] = bool(ref_path or ref_url)
+        logger.info(
+            "slideshow_done user_id=%s sequence_id=%s generated=%s/%s",
+            getattr(g, "user_id", 0),
+            result.get("sequence_id"),
+            result.get("generated"),
+            result.get("slide_count"),
+        )
         return jsonify(result), 201
     except ValueError as exc:
+        logger.warning("slideshow_failed user_id=%s error=%s", getattr(g, "user_id", 0), exc)
         return {"error": str(exc)}, 400
     except Exception as exc:
+        logger.exception("slideshow_failed user_id=%s", getattr(g, "user_id", 0))
         return {"error": str(exc)}, 500
 
 
@@ -10202,11 +10110,16 @@ from url_to_ad_scraper import (
     CHROME_UA as _URL_TO_AD_CHROME_UA,
     MAX_IMAGE_BYTES as _URL_TO_AD_MAX_IMAGE_BYTES,
     FETCH_TIMEOUT as _URL_TO_AD_FETCH_TIMEOUT,
+    UrlToAdImageFetchError as _UrlToAdImageFetchError,
     extract_page_context as _url_to_ad_extract_page_context,
+    fetch_image_bytes as _url_to_ad_fetch_image_bytes_impl,
     fetch_page_html as _url_to_ad_fetch_page_html,
     is_likely_homepage_url as _url_to_ad_is_homepage,
     llm_analyze_product_url as _url_to_ad_llm_analyze,
+    llm_analyze_company_website as _onboarding_llm_analyze,
     merge_image_scrape as _url_to_ad_merge_image_scrape,
+    normalize_scraped_image_url as _url_to_ad_normalize_image_url,
+    resolve_import_image_url as _url_to_ad_resolve_import_image_url,
     scrape_product_images as _url_to_ad_scrape_product_images,
     validate_public_http_url as _validate_public_http_url,
     url_host_is_private as _url_host_is_private,
@@ -10227,48 +10140,25 @@ def _url_to_ad_image_magic_is_image(data: bytes) -> bool:
     return False
 
 
+def _url_to_ad_fetch_image_bytes(image_url: str, source_page: str = "") -> tuple[bytes, str]:
+    """Download image bytes from a public URL (SSRF-safe). Returns (raw, content_type)."""
+    return _url_to_ad_fetch_image_bytes_impl(image_url, source_page=source_page)
+
+
 def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> dict:
     """Download external product image into library; return ids for Studio refs."""
-    import requests as _req
     from urllib.parse import urlparse
 
-    image_url = _validate_public_http_url(image_url)
+    resolved = _url_to_ad_resolve_import_image_url(image_url, source_page=source_page)
+    image_url = _validate_public_http_url(resolved)
     host = urlparse(image_url).hostname or ""
     if _url_host_is_private(host):
         raise ValueError("Image URL host not allowed")
 
-    headers = {
-        "User-Agent": _URL_TO_AD_CHROME_UA,
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-    }
-    if source_page:
-        headers["Referer"] = source_page
-
-    resp = _req.get(
-        image_url,
-        headers=headers,
-        timeout=_URL_TO_AD_FETCH_TIMEOUT,
-        stream=True,
-        allow_redirects=True,
-    )
-    resp.raise_for_status()
-    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-
-    chunks: list[bytes] = []
-    total = 0
-    for chunk in resp.iter_content(chunk_size=65536):
-        if not chunk:
-            continue
-        total += len(chunk)
-        if total > _URL_TO_AD_MAX_IMAGE_BYTES:
-            raise ValueError("Image exceeds maximum size (10 MB)")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
-    if len(raw) < 500:
-        raise ValueError("Downloaded image too small")
+    raw, ctype = _url_to_ad_fetch_image_bytes(image_url, source_page=source_page)
 
     if ctype and not ctype.startswith("image/"):
-        path_ext = Path(urlparse(resp.url or image_url).path).suffix.lower()
+        path_ext = Path(urlparse(image_url).path).suffix.lower()
         if not _url_to_ad_image_magic_is_image(raw) and path_ext not in (
             ".png",
             ".jpg",
@@ -10314,88 +10204,25 @@ def _url_to_ad_import_image_from_url(image_url: str, source_page: str = "") -> d
 
 
 def _product_needs_tripod(analysis: dict) -> bool:
-    """Heuristic: two-handed demo / eating / skincare → tripod (Rule 61)."""
-    blob = _json.dumps(
-        {k: analysis.get(k) for k in ("product_name", "product_description", "key_benefits")},
-        ensure_ascii=False,
-    ).lower()
-    triggers = (
-        "skincare", "makeup", "eat", "food", "cook", "apply", "cream", "serum",
-        "unbox", "demo", "laptop", "saas", "software", "app",
+    from url_to_ad_prompts import product_needs_tripod as _needs_tripod
+
+    return _needs_tripod(analysis)
+
+
+def _url_to_ad_generate_seedance_bundle(analysis: dict) -> dict:
+    """SKILL v3 assembler + multi-section plan for URL → Ad."""
+    from url_to_ad_prompts import generate_seedance_bundle
+
+    return generate_seedance_bundle(
+        analysis,
+        plan_generator=_ugc_studio_generate_plan_from_concept,
     )
-    return any(t in blob for t in triggers)
 
 
 def _url_to_ad_generate_seedance_prompt(analysis: dict) -> str:
-    """Build a Seedance-ready UGC video prompt from product URL research."""
-    from clone_reel import _load_seedance_skill
-    from script_generator import _llm
-    from seedance_prompt_builder import _format_mode_from_style, ensure_guardrails
-    from seedance_styles import resolve_seedance_style
-
-    style_id = "b2b_desk_demo" if "saas" in _json.dumps(analysis, ensure_ascii=False).lower() else (
-        "tripod_seated" if _product_needs_tripod(analysis) else None
-    )
-    format_mode = _format_mode_from_style(resolve_seedance_style(style_id))
-    format_hint = (
-        "b2b_desk_demo tripod 3/4 desk + laptop UI shapes"
-        if format_mode == "b2b"
-        else (
-            "tripod_seated tabletop format"
-            if format_mode == "tripod"
-            else "walking selfie with low-angle S1 phone lift"
-        )
-    )
-
-    skill = _load_seedance_skill()
-    skill_excerpt = skill[:80_000] if skill else ""
-    product_json = _json.dumps(
-        {
-            k: analysis.get(k)
-            for k in (
-                "product_name",
-                "product_description",
-                "target_audience",
-                "key_benefits",
-                "pain_points",
-                "hooks",
-                "suggested_cta",
-                "competitor_angles",
-            )
-            if analysis.get(k)
-        },
-        ensure_ascii=False,
-    )[:6000]
-    prompt = f"""Using the product research JSON below, write ONE final Seedance 2.0 UGC video
-generation prompt (~15 seconds, segment 1 — {format_hint}).
-
-PRODUCT RESEARCH:
-{product_json}
-
-SEEDANCE SKILL (SKILL v3 — mandatory verbatim blocks, full checklist):
-{skill_excerpt}
-
-Rules:
-- Output ONLY the prompt as one continuous prose block — no markdown, no headers, no product analysis.
-- MUST open ONCE with: UGC creator, iPhone handheld, real person on iPhone.
-- Match SKILL v3: Rules 27 environmental life, 32 skin-oil lighting, 59 anti-slick hair, 63 single-take, four ambient sounds.
-- Rule 62: max 2 hand actions per beat. Rule 9: no TTS-breaker words. Rule 58: no hair-touch in walking format.
-- B2B/SaaS: renderable UI row shapes on laptop, never dashboard/chart language (Rule 12).
-- Dialogue: conversational friend-talk (not ad copy); weave the strongest hook from research.
-- Include full voice direction + realism guardrails + final spec + 9:16 vertical.
-"""
-    raw = _llm(
-        prompt,
-        system=(
-            "You are a Seedance UGC prompt engineer. Output ONLY the final generation prompt — "
-            "never a breakdown, bullet list, or JSON. Follow the Seedance UGC skill v3 exactly."
-        ),
-    )
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:\w+)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    return ensure_guardrails(text.strip(), format_mode=format_mode)
+    """Legacy single-prompt field — returns segment-1 SKILL v3 prompt."""
+    bundle = _url_to_ad_generate_seedance_bundle(analysis)
+    return bundle.get("seedance_prompt") or ""
 
 
 def _url_to_ad_analysis(url: str) -> dict:
@@ -10450,10 +10277,24 @@ def _url_to_ad_analysis(url: str) -> dict:
             or "Product"
         )
     try:
-        analysis["seedance_prompt"] = _url_to_ad_generate_seedance_prompt(analysis)
+        bundle = _url_to_ad_generate_seedance_bundle(analysis)
+        analysis["seedance_prompt"] = bundle.get("seedance_prompt") or ""
+        analysis["seedance_style_id"] = bundle.get("seedance_style_id")
+        analysis["duration_s"] = bundle.get("duration_s")
+        analysis["num_sections"] = bundle.get("num_sections")
+        analysis["target_seconds"] = bundle.get("target_seconds")
+        analysis["sections"] = bundle.get("sections") or []
     except Exception as exc:
-        logger.warning("url-to-ad seedance prompt failed: %s", exc)
+        logger.warning("url-to-ad seedance bundle failed: %s", exc)
         analysis["seedance_prompt"] = ""
+        analysis["sections"] = []
+    try:
+        from seedance_skill_loader import skill_file_path
+
+        skill_path = skill_file_path()
+        analysis["seedance_skill_source"] = str(skill_path) if skill_path else None
+    except Exception:
+        analysis["seedance_skill_source"] = None
     return _url_to_ad_merge_image_scrape(analysis, url)
 
 
@@ -10628,7 +10469,7 @@ def api_generate_avatar():
     vibe = body.get("vibe", "friendly")
     name = body.get("name", "Avatar")
 
-    api_key = os.environ.get("OPENAI_API_KEY")
+    api_key = byok.get("OPENAI_API_KEY")
     if not api_key:
         return {"error": "OPENAI_API_KEY not configured"}, 500
 
@@ -10695,7 +10536,7 @@ def api_generate_avatar_batch():
     body = request.get_json(force=True, silent=True) or {}
     specs = body.get("avatars", [])
 
-    api_key = os.environ.get("OPENAI_API_KEY")
+    api_key = byok.get("OPENAI_API_KEY")
     if not api_key:
         return {"error": "OPENAI_API_KEY not configured"}, 500
 
@@ -11093,6 +10934,131 @@ Aim for 4-6 sections, each 5-8 seconds of content. Write scripts that sound NATU
         return jsonify({"error": f"Recreation failed: {str(e)}"}), 500
 
 
+# ---------- onboarding (company knowledge base) ----------
+
+def _onboarding_analyze_website(url: str, user_hints: dict | None = None) -> dict:
+    """Fetch company homepage and build KB preview (no DB save)."""
+    url = _validate_public_http_url(url)
+    host = __import__("urllib.parse").urlparse(url).hostname or ""
+    if _url_host_is_private(host):
+        raise ValueError("URL host not allowed")
+    page_ctx: dict = {"page_url": url}
+    try:
+        fetch, _ = _url_to_ad_fetch_page_html(url)
+        if fetch.html:
+            page_ctx = _url_to_ad_extract_page_context(fetch.html, fetch.final_url or url)
+    except Exception as exc:
+        logger.warning("onboarding page fetch failed: %s", str(exc)[:200])
+    hints = user_hints if isinstance(user_hints, dict) else {}
+    kb = _onboarding_llm_analyze(url, page_ctx, hints)
+    if hints.get("company_name") and not kb.get("company_name"):
+        kb["company_name"] = hints["company_name"]
+    if hints.get("sells") and not kb.get("product_summary"):
+        kb["product_summary"] = hints["sells"]
+    if hints.get("customer") and not kb.get("target_audience"):
+        kb["target_audience"] = hints["customer"]
+    return {"url": url, "kb": kb, "page_context": page_ctx}
+
+
+def _onboarding_kb_to_brand_payload(kb: dict, website: str = "", source: str = "website") -> dict:
+    """Map KB JSON to brand_kit create/update fields."""
+    kb = kb if isinstance(kb, dict) else {}
+    company_name = (kb.get("company_name") or "My Company").strip()[:120]
+    payload: dict = {
+        "name": company_name,
+        "description": (kb.get("product_summary") or kb.get("tagline") or "")[:500],
+        "company_website": website,
+        "company_name": company_name,
+        "industry": (kb.get("industry") or "")[:200],
+        "tone_of_voice": (kb.get("tone_of_voice") or "")[:500],
+        "voice_traits": (kb.get("voice_traits") or "")[:500],
+        "target_audience": (kb.get("target_audience") or "")[:500],
+        "do_say": (kb.get("do_say") or "")[:1000],
+        "dont_say": (kb.get("dont_say") or "")[:1000],
+        "kb": kb,
+        "onboarding_source": source,
+    }
+    return payload
+
+
+@app.get("/api/onboarding/status")
+@require_auth
+def api_onboarding_status():
+    return jsonify(db.get_onboarding_status())
+
+
+@app.patch("/api/onboarding/step")
+@require_auth
+def api_onboarding_set_step():
+    body = request.get_json(force=True, silent=True) or {}
+    step = (body.get("step") or "").strip()
+    if not step:
+        return jsonify({"error": "step required"}), 400
+    from auth import current_user_id
+    db.set_onboarding_step(current_user_id(), step[:64])
+    return jsonify({"ok": True, "step": step})
+
+
+@app.post("/api/onboarding/analyze-website")
+@require_auth
+def api_onboarding_analyze_website():
+    body = request.get_json(force=True, silent=True) or {}
+    url = (body.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "url required"}), 400
+    hints = {
+        k: (body.get(k) or "").strip()
+        for k in ("company_name", "sells", "customer")
+        if (body.get(k) or "").strip()
+    }
+    try:
+        from auth import current_user_id
+        db.set_onboarding_step(current_user_id(), "analyzing")
+        result = _onboarding_analyze_website(url, hints or None)
+        db.set_onboarding_step(current_user_id(), "review")
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    except Exception as exc:
+        logger.exception("onboarding analyze-website failed")
+        return jsonify({"error": f"Analysis failed: {str(exc)[:200]}"}), 500
+
+
+@app.post("/api/onboarding/complete")
+@require_auth
+def api_onboarding_complete():
+    body = request.get_json(force=True, silent=True) or {}
+    skip_kb = bool(body.get("skip_kb"))
+    selected_path = (body.get("selected_path") or "").strip()
+    website = (body.get("website") or "").strip()
+    kb = body.get("kb") if isinstance(body.get("kb"), dict) else {}
+    brand_kit_id = None
+
+    if not skip_kb and kb:
+        payload = _onboarding_kb_to_brand_payload(kb, website=website)
+        status = db.get_onboarding_status()
+        existing_id = status.get("brand_kit_id")
+        if existing_id:
+            db.update_brand_kit(existing_id, payload)
+            brand_kit_id = existing_id
+        else:
+            if "colors" not in payload:
+                payload["colors"] = ["#667eea", "#764ba2", "#10b981", "#f59e0b"]
+            if "fonts" not in payload:
+                payload["fonts"] = ["Inter", "Manrope"]
+            brand_kit_id = db.create_brand_kit(payload["name"], payload)
+        db.activate_brand_kit(brand_kit_id)
+
+    db.complete_onboarding()
+    return jsonify({
+        "ok": True,
+        "brand_kit_id": brand_kit_id,
+        "selected_path": selected_path,
+    })
+
+
 # ---------- brand kits ----------
 
 @app.get("/api/brand_kits")
@@ -11222,8 +11188,12 @@ def api_serve_library_image(img_id):
     img = db.get_library_image(img_id)
     if not img:
         return {"error": "not found"}, 404
-    p = Path(__file__).parent / img["file_path"]
-    if not p.exists():
+    import storage as media_storage
+
+    p = media_storage.ensure_local_data_file(img["file_path"])
+    if not p or not p.is_file():
+        p = Path(__file__).parent / img["file_path"]
+    if not p.is_file():
         return {"error": "file missing"}, 404
     return send_file(p, mimetype="image/png")
 
@@ -11277,56 +11247,34 @@ def api_generate_library_images():
     size = body.get("size", "1024x1536")
     quality = body.get("quality", "high")
 
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return {"error": "OPENAI_API_KEY not set"}, 400
+    from pipeline import gpt_image_2_with_fallback
 
-    import openai
-    client = openai.OpenAI(api_key=api_key)
     results = []
-
     for i, prompt in enumerate(prompts[:10]):
+        prompt = (prompt or "").strip()
+        if not prompt:
+            continue
+        fname = f"gpt_{int(_time.time())}_{secrets.token_hex(4)}.png"
+        target = UPLOAD_DIR / "library" / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            resp = client.images.generate(
-                model="gpt-image-1",
-                prompt=prompt.strip(),
-                size=size,
-                quality=quality,
-                n=1,
+            target, provider = gpt_image_2_with_fallback(
+                prompt, target, size=size, quality=quality
             )
-            # Download the image
-            img_data = resp.data[0]
-            import base64
-            if hasattr(img_data, "b64_json") and img_data.b64_json:
-                raw = base64.b64decode(img_data.b64_json)
-            elif hasattr(img_data, "url") and img_data.url:
-                import requests as _req_dl
-                raw = _req_dl.get(img_data.url, timeout=30).content
-            else:
-                results.append({"error": f"no image data for prompt {i+1}"})
-                continue
-
-            fname = f"gpt_{int(_time.time())}_{secrets.token_hex(4)}.png"
-            target = UPLOAD_DIR / "library" / fname
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
-
-            # Parse dimensions from size string
             w, h = (int(x) for x in size.split("x"))
             img_id = db.add_library_image(
                 file_path=str(target.relative_to(Path(__file__).parent)),
                 filename=fname,
-                prompt=prompt.strip(),
+                prompt=prompt,
                 width=w, height=h,
                 folder_id=folder_id,
-                source="gpt_image_2",
+                source=provider,
             )
-            # Track cost (~$0.04 per standard, ~$0.08 per HD)
             cost = 0.08 if quality == "high" else 0.04
-            db.log_cost(0, "openai", "gpt-image-2", 1, "image", cost)
-            results.append({"id": img_id, "prompt": prompt.strip()[:100]})
+            db.log_cost(0, provider, "gpt-image-2", 1, "image", cost)
+            results.append({"id": img_id, "prompt": prompt[:100], "provider": provider})
         except Exception as e:
-            results.append({"error": str(e), "prompt": prompt.strip()[:100]})
+            results.append({"error": str(e), "prompt": prompt[:100]})
 
     return jsonify({"images": results})
 
@@ -11401,40 +11349,25 @@ def api_sequence_generate_images(sid):
     if not prompts_to_gen:
         return jsonify({"generated": 0})
 
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return {"error": "OPENAI_API_KEY not set"}, 400
+    from pipeline import gpt_image_2_with_fallback
 
-    import openai
-    client = openai.OpenAI(api_key=api_key)
     generated = 0
     for idx, prompt in zip(beat_indices, prompts_to_gen):
+        fname = f"seq_{int(_time.time())}_{secrets.token_hex(4)}.png"
+        target = UPLOAD_DIR / "library" / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            resp = client.images.generate(
-                model="gpt-image-1", prompt=prompt.strip(),
-                size="1024x1536", quality="high", n=1,
+            target, provider = gpt_image_2_with_fallback(
+                prompt.strip(), target, size="1024x1536", quality="high"
             )
-            img_data = resp.data[0]
-            import base64
-            if hasattr(img_data, "b64_json") and img_data.b64_json:
-                raw = base64.b64decode(img_data.b64_json)
-            elif hasattr(img_data, "url") and img_data.url:
-                import requests as _req_dl
-                raw = _req_dl.get(img_data.url, timeout=30).content
-            else:
-                continue
-            fname = f"seq_{int(_time.time())}_{secrets.token_hex(4)}.png"
-            target = UPLOAD_DIR / "library" / fname
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
             img_id = db.add_library_image(
                 file_path=str(target.relative_to(Path(__file__).parent)),
                 filename=fname, prompt=prompt.strip(),
                 width=1024, height=1536,
-                folder_id=s.get("folder_id"), source="gpt_image_2",
+                folder_id=s.get("folder_id"), source=provider,
             )
             beats[idx]["image_id"] = img_id
-            db.log_cost(0, "openai", "gpt-image-2", 1, "image", 0.08)
+            db.log_cost(0, provider, "gpt-image-2", 1, "image", 0.08)
             generated += 1
         except Exception:
             continue
@@ -11501,8 +11434,12 @@ def api_export_sequence_carousel(sid):
             img_rec = db.get_library_image(img_id)
             if not img_rec:
                 continue
-            img_path = Path(__file__).parent / img_rec["file_path"]
-            if not img_path.exists():
+            import storage as media_storage
+
+            img_path = media_storage.ensure_local_data_file(img_rec["file_path"])
+            if not img_path or not img_path.is_file():
+                img_path = Path(__file__).parent / img_rec["file_path"]
+            if not img_path.is_file():
                 continue
 
             slide_num += 1
@@ -12056,18 +11993,110 @@ def _persist_higgsfield_from_report(eid: int, final_path: Path) -> None:
             "distraction_risk": raw.get("distraction_risk"),
             "peak_attention_sec": raw.get("peak_attention_sec"),
         }
-        ep = db.get_episode(eid)
+        ep = db.get_episode_unscoped(eid)
         if not ep:
             return
-        cfg = dict(ep.get("config") or {})
+        cfg = dict(_episode_config(ep))
         prescore = cfg.get("virality_score") or cfg.get("creative_score") or {}
+        if not isinstance(prescore, dict):
+            prescore = {}
         from virality_scoring.verdict import gate_total
         pre_total = gate_total(prescore)
         hf["prescore_delta"] = round(overall - pre_total, 1) if pre_total else None
-        cfg["higgsfield_score"] = hf
-        db.update_episode_config(eid, cfg)
+        db.patch_episode_config(eid, {"higgsfield_score": hf})
     except Exception as exc:
         logger.warning("higgsfield.persist.failed episode_id=%s error=%s", eid, str(exc)[:200])
+
+
+def _episode_client_id(ep: dict) -> int | None:
+    client_id = ep.get("client_id")
+    cfg = _episode_config(ep)
+    if client_id is None:
+        client_id = cfg.get("client_id")
+    if client_id is not None:
+        try:
+            return int(client_id)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _run_post_render_virality_qa(
+    eid: int,
+    video_path: Path,
+    *,
+    background: bool = True,
+) -> None:
+    """Higgsfield brain_activity + Gemini video score after render; then publish handling."""
+    with _virality_qa_lock:
+        if eid in _virality_qa_running:
+            return
+        _virality_qa_running.add(eid)
+
+    _set_episode_qa_status(eid, "running")
+
+    def _work() -> None:
+        qa_status = "done"
+        try:
+            ep_dir = Path(video_path).parent
+            report_path = ep_dir / "virality_report.json"
+            if not report_path.exists():
+                try:
+                    from pipeline import _run_virality_scorer
+                    _run_virality_scorer(video_path, ep_dir)
+                except Exception as exc:
+                    logger.warning(
+                        "post_render.higgsfield.failed episode_id=%s error=%s",
+                        eid, str(exc)[:200],
+                    )
+            _persist_higgsfield_from_report(eid, video_path)
+
+            ep = db.get_episode_unscoped(eid)
+            if not ep:
+                return
+            cfg = _episode_config(ep)
+            existing = cfg.get("virality_score") or {}
+            if not isinstance(existing, dict):
+                existing = {}
+            needs_gemini = not existing.get("watched_video")
+
+            if needs_gemini:
+                from virality_scoring.video import score_episode_video, video_scoring_available
+                if video_scoring_available():
+                    video_path_local = Path(video_path)
+                    if not video_path_local.is_file():
+                        resolved = _resolve_episode_output_file(eid, ep.get("output_path"))
+                        if resolved:
+                            video_path_local = resolved
+                    if video_path_local.is_file():
+                        script_prescore = existing if existing else None
+                        score_episode_video(
+                            ep,
+                            video_path_local,
+                            threshold=_virality_threshold(),
+                            client_id=_episode_client_id(ep),
+                            persist=True,
+                            script_prescore=script_prescore,
+                        )
+
+            ep_done = db.get_episode_unscoped(eid)
+            if ep_done:
+                _after_render_publish_handling(eid, ep_done)
+        except Exception as exc:
+            qa_status = "failed"
+            logger.warning(
+                "post_render.virality_qa.failed episode_id=%s error=%s",
+                eid, str(exc)[:300],
+            )
+        finally:
+            _set_episode_qa_status(eid, qa_status)
+            with _virality_qa_lock:
+                _virality_qa_running.discard(eid)
+
+    if background:
+        threading.Thread(target=_work, daemon=True, name=f"virality-qa-{eid}").start()
+    else:
+        _work()
 
 
 def _resolve_mark_reason(body: dict, creative_score: dict | None,
@@ -12127,7 +12156,8 @@ def _mark_winning_from_payload(body: dict) -> dict:
         source_id = eid
         episode_id = eid
         if not creative_score:
-            creative_score = (ep.get("config") or {}).get("virality_score")
+            from virality_scoring.verdict import effective_virality_score
+            creative_score = effective_virality_score(ep)
     elif source_type == "creative" or creative_id:
         source_type = "creative"
         cid = int(creative_id or source_id)
@@ -12505,11 +12535,55 @@ def api_url_to_ad():
     except ValueError as exc:
         return {"error": str(exc)}, 400
 
-    result = _url_to_ad_analysis(url)
+    try:
+        result = _url_to_ad_analysis(url)
+    except Exception as exc:
+        logger.exception("url-to-ad request failed")
+        return jsonify({"error": "analysis_failed", "message": str(exc)[:300], "url": url}), 500
     if result.get("error"):
         msg = result.get("message") or result.get("error")
         return jsonify({**result, "error": msg}), 422
     return jsonify(result)
+
+
+@app.get("/api/url-to-ad/proxy-image")
+@limiter.limit("60/minute")
+def api_url_to_ad_proxy_image():
+    """Proxy scraped product images for browser display (CORS / hotlink bypass)."""
+    from flask import Response
+
+    raw_url = (request.args.get("url") or "").strip()
+    source_page = (request.args.get("source_page") or request.args.get("referer") or "").strip()
+    if not raw_url:
+        return {"error": "url required"}, 400
+    try:
+        normalized = _url_to_ad_normalize_image_url(raw_url, source_page or raw_url) or raw_url
+        image_url = _validate_public_http_url(normalized)
+        host = __import__("urllib.parse").urlparse(image_url).hostname or ""
+        if _url_host_is_private(host):
+            return {"error": "Image URL host not allowed"}, 400
+        raw, ctype = _url_to_ad_fetch_image_bytes(image_url, source_page=source_page)
+        if not ctype.startswith("image/"):
+            if _url_to_ad_image_magic_is_image(raw):
+                ctype = "image/jpeg"
+            else:
+                return {"error": "URL is not an image"}, 400
+        resp = Response(raw, mimetype=ctype)
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
+    except _UrlToAdImageFetchError as exc:
+        logger.warning(
+            "url-to-ad proxy-image fetch failed upstream=%s: %s",
+            exc.upstream_status,
+            exc.message[:200],
+        )
+        return {"error": exc.message, "upstream_status": exc.upstream_status}, exc.status_code
+    except Exception as exc:
+        logger.warning("url-to-ad proxy-image failed: %s", str(exc)[:200])
+        return {"error": "Proxy failed"}, 502
 
 
 @app.post("/api/url-to-ad/import-image")
@@ -12525,7 +12599,19 @@ def api_url_to_ad_import_image():
         row = _url_to_ad_import_image_from_url(image_url, source_page=source_page)
         return jsonify(row)
     except ValueError as exc:
-        return {"error": str(exc)}, 400
+        msg = str(exc)
+        status = 422 if "CMS endpoint" in msg or "direct CDN" in msg else 400
+        return {"error": msg}, status
+    except _UrlToAdImageFetchError as exc:
+        logger.warning(
+            "url-to-ad import-image fetch failed upstream=%s url=%s",
+            exc.upstream_status,
+            image_url[:200],
+        )
+        return {
+            "error": exc.message,
+            "upstream_status": exc.upstream_status,
+        }, exc.status_code
     except Exception as exc:
         logger.exception("url-to-ad import-image failed")
         return {"error": f"Import failed: {exc}"}, 500
@@ -12570,52 +12656,9 @@ def api_clone_reel_analyze():
         logger.exception("clone_reel analyze failed")
         return jsonify({"ok": False, "error": "Clone reel analysis failed"}), 500
 
-    err = (result.get("error") or "").lower()
-    # Return 200 when partial results exist so the client can render deconstruction
-    if result.get("ok") or result.get("analysis"):
-        status = 200
-    elif "not configured" in err:
-        status = 503
-    elif result.get("error") == "url or video file required":
-        status = 400
-    elif "instagram_cookies" in err or "require instagram_cookies" in err:
-        status = 422
-    elif any(
-        x in err
-        for x in (
-            "could not resolve this instagram",
-            "could not download instagram",
-            "instagram download failed",
-            "instagram video url resolved but download",
-            "instagram reel download",
-            "instagram requires login",
-            "instagram blocked download",
-            "no residential proxy configured",
-            "refresh instagram_cookies",
-            "last attempts:",
-            "yt-dlp",
-        )
-    ):
-        status = 422
-    elif any(
-        x in err
-        for x in (
-            "could not download",
-            "instagram",
-            "tiktok",
-            "youtube",
-            "invalid url",
-            "upload the",
-            "timed out",
-        )
-    ):
-        status = 422
-    elif "exceeds" in err or "too small" in err:
-        status = 413
-    elif "deconstruction failed" in err or "seedance prompt generation failed" in err:
-        status = 502
-    else:
-        status = 422
+    from clone_reel import clone_reel_analyze_http_status
+
+    status = clone_reel_analyze_http_status(result)
     if status == 502:
         logger.error(
             "clone_reel analyze 502 user_id=%s error=%s",
@@ -12748,6 +12791,130 @@ def api_update_editor_project(pid):
 def api_delete_editor_project(pid):
     db.delete_editor_project(pid)
     return {"ok": True}
+
+
+@app.post("/api/editor/projects/<int:pid>/media")
+def api_editor_upload_media(pid):
+    """Upload a clip file for the timeline (video, image, audio)."""
+    from video_editor_render import editor_media_dir
+    from werkzeug.utils import secure_filename
+
+    p = db.get_editor_project(pid)
+    if not p:
+        return {"error": "not found"}, 404
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return {"error": "file required"}, 400
+    safe = secure_filename(f.filename) or "upload.bin"
+    dest = editor_media_dir(pid) / safe
+    f.save(str(dest))
+    url = f"/api/editor/projects/{pid}/media/{safe}"
+    return jsonify({"ok": True, "url": url, "filename": safe, "path": str(dest)})
+
+
+@app.get("/api/editor/projects/<int:pid>/media/<path:filename>")
+def api_editor_serve_media(pid, filename):
+    from video_editor_render import editor_media_dir
+    from werkzeug.utils import secure_filename
+
+    safe = secure_filename(filename)
+    path = editor_media_dir(pid) / safe
+    if not path.is_file():
+        return {"error": "not found"}, 404
+    mime = "video/mp4"
+    if safe.lower().endswith((".jpg", ".jpeg")):
+        mime = "image/jpeg"
+    elif safe.lower().endswith(".png"):
+        mime = "image/png"
+    elif safe.lower().endswith((".mp3", ".wav", ".m4a")):
+        mime = "audio/mpeg"
+    return send_file(str(path), mimetype=mime, as_attachment=False)
+
+
+@app.post("/api/editor/projects/<int:pid>/export")
+def api_editor_export(pid):
+    from video_editor_render import start_export_job
+
+    p = db.get_editor_project(pid)
+    if not p:
+        return {"error": "not found"}, 404
+    timeline = p.get("timeline") or []
+    if not timeline:
+        return {"error": "Add clips to the timeline before exporting"}, 400
+    db.update_editor_project(pid, status="exporting")
+    job_id = start_export_job(p)
+
+    def _poll_and_save() -> None:
+        import time as _time
+        from video_editor_render import get_export_job
+
+        for _ in range(600):
+            job = get_export_job(job_id)
+            if not job:
+                return
+            if job["status"] == "done":
+                db.update_editor_project(
+                    pid,
+                    status="done",
+                    output_path=job.get("output_path"),
+                )
+                return
+            if job["status"] == "error":
+                db.update_editor_project(pid, status="error")
+                return
+            _time.sleep(1)
+
+    threading.Thread(target=_poll_and_save, daemon=True).start()
+    return jsonify({"ok": True, "job_id": job_id, "status": "queued"})
+
+
+@app.get("/api/editor/export/<job_id>/status")
+def api_editor_export_status(job_id: str):
+    from video_editor_render import get_export_job
+
+    job = get_export_job(job_id)
+    if not job:
+        return {"error": "not found"}, 404
+    out = job.get("output_path")
+    download_url = None
+    if job.get("status") == "done" and out:
+        pid = job.get("project_id")
+        download_url = f"/api/editor/projects/{pid}/download?job_id={job_id}"
+    return jsonify({**job, "download_url": download_url})
+
+
+@app.get("/api/editor/projects/<int:pid>/download")
+def api_editor_download(pid):
+    from video_editor_render import get_export_job
+
+    job_id = request.args.get("job_id")
+    if job_id:
+        job = get_export_job(job_id)
+        if not job or job.get("project_id") != pid or job.get("status") != "done":
+            return {"error": "export not ready"}, 404
+        out = job.get("output_path")
+    else:
+        p = db.get_editor_project(pid)
+        if not p or not p.get("output_path"):
+            return {"error": "no export yet"}, 404
+        out = p.get("output_path")
+    path = Path(out)
+    if not path.is_file():
+        return {"error": "file missing"}, 404
+    return send_file(
+        str(path),
+        mimetype="video/mp4",
+        as_attachment=True,
+        download_name=f"editor-project-{pid}.mp4",
+    )
+
+
+@app.get("/api/broll/health")
+def api_broll_health():
+    """Check whether the Node B-roll server is reachable."""
+    from broll_proxy import BROLL_SERVER_URL, check_broll_server_health
+
+    return jsonify(check_broll_server_health())
 
 
 # ---------- export jobs ----------
@@ -14920,6 +15087,28 @@ def api_scraped_content_remix(sid):
 
 # ---------- white label ----------
 
+@app.get("/api/public/whitelabel")
+def api_public_whitelabel():
+    """Public branding config for custom domains and preview slugs (no auth)."""
+    domain = (request.args.get("domain") or request.headers.get("X-Forwarded-Host") or "").strip()
+    if not domain:
+        domain = (request.host or "").split(":")[0]
+    slug = (request.args.get("slug") or request.args.get("wl_preview") or "").strip()
+    default_hosts = {"localhost", "127.0.0.1"}
+    cfg = None
+    if domain.lower() not in default_hosts:
+        cfg = db.get_white_label_by_domain(domain)
+    if not cfg and slug:
+        cfg = db.get_white_label_by_slug(slug)
+    if not cfg:
+        return jsonify({"error": "not found"}), 404
+    public_fields = (
+        "client_id", "brand_name", "logo_url", "primary_color", "accent_color",
+        "font_family", "custom_domain", "slug", "workspace_name", "features",
+    )
+    return jsonify({k: cfg[k] for k in public_fields if k in cfg})
+
+
 @app.get("/api/clients/<int:cid>/white-label")
 def api_get_white_label(cid):
     wl = db.get_white_label(cid)
@@ -15093,6 +15282,56 @@ def api_analytics_recent():
 
 # Auto-track API calls via after_request
 _ANALYTICS_SKIP = {"/api/analytics/"}
+
+
+def _generation_analytics_metadata(
+    body: dict | None = None,
+    *,
+    plan: dict | None = None,
+    ep_config: dict | None = None,
+) -> dict:
+    """Extract model/style/format fields for generation analytics."""
+    body = body or {}
+    plan = plan or (body.get("plan") if isinstance(body.get("plan"), dict) else {}) or {}
+    cfg = ep_config or {}
+    meta: dict = {}
+    for key in ("video_model", "image_model", "voice_model", "avatar_style", "seedance_style_id"):
+        val = body.get(key) or plan.get(key) or cfg.get(key)
+        if val:
+            meta[key] = val
+    fmt = body.get("seedance_style_id") or plan.get("seedance_style_id") or cfg.get("seedance_style_id")
+    if fmt:
+        meta["format_id"] = fmt
+    return meta
+
+
+def _log_generation_analytics(
+    event_name: str,
+    *,
+    feature: str = "ugc_studio",
+    body: dict | None = None,
+    extra: dict | None = None,
+    plan: dict | None = None,
+    ep_config: dict | None = None,
+):
+    """Fire-and-forget server-side product analytics for generation flows."""
+    try:
+        meta = _generation_analytics_metadata(body, plan=plan, ep_config=ep_config)
+        if extra:
+            meta.update({k: v for k, v in extra.items() if v is not None})
+        sid = request.headers.get("X-Session-Id", "server")
+        db.log_analytics_event(
+            session_id=sid,
+            event_type="action",
+            event_name=event_name,
+            page=request.path,
+            feature=feature,
+            metadata=meta,
+            user_agent=request.headers.get("User-Agent", ""),
+            ip=request.remote_addr or "",
+        )
+    except Exception:
+        pass
 
 
 @app.after_request
@@ -15327,11 +15566,19 @@ def api_hook_variants():
         hooks = _json.loads(m.group(0)) if m else []
         hooks = [str(h).strip().strip('"').strip("'") for h in hooks[:n] if str(h).strip()]
 
+        client_id = body.get("client_id")
+        if client_id is not None:
+            try:
+                client_id = int(client_id)
+            except (TypeError, ValueError):
+                client_id = None
+
         variants = score_hooks_with_llm(
             hooks,
             concept=concept,
             studio=studio,
             threshold=_virality_threshold(),
+            client_id=client_id,
         )
         return jsonify({"variants": variants})
     except Exception as e:
@@ -15347,17 +15594,43 @@ def _score_hook(h: str) -> int:
 # ---------- Virality pre-score ----------
 
 def _compute_virality_score(ep: dict) -> dict:
-    """LLM virality score from episode config; persists on episode."""
+    """LLM virality score; uses Gemini video when render exists."""
     from virality_scoring import score_episode
-    client_id = ep.get("client_id")
-    cfg = ep.get("config") or {}
-    if client_id is None:
-        client_id = cfg.get("client_id")
-    if client_id is not None:
+    from virality_scoring.video import score_episode_video, video_scoring_available
+
+    client_id = _episode_client_id(ep)
+    eid = int(ep["id"])
+    cfg = _episode_config(ep)
+
+    if _virality_qa_in_progress(eid, ep):
+        existing = cfg.get("virality_score")
+        if isinstance(existing, dict) and existing:
+            return existing
+
+    video_source = None
+    if ep.get("status") == "done":
+        video_source = _resolve_episode_video_source(eid, ep)
+
+    if video_source and video_scoring_available():
+        existing = cfg.get("virality_score") or {}
+        if not isinstance(existing, dict):
+            existing = {}
+        script_prescore = existing if existing and not existing.get("watched_video") else None
         try:
-            client_id = int(client_id)
-        except (TypeError, ValueError):
-            client_id = None
+            return score_episode_video(
+                ep,
+                video_source,
+                threshold=_virality_threshold(),
+                client_id=client_id,
+                persist=True,
+                script_prescore=script_prescore,
+            )
+        except Exception as exc:
+            logger.warning(
+                "virality.video.failed episode_id=%s error=%s",
+                eid, str(exc)[:300],
+            )
+
     return score_episode(
         ep,
         threshold=_virality_threshold(),
@@ -15368,18 +15641,24 @@ def _compute_virality_score(ep: dict) -> dict:
 
 @app.post("/api/episodes/<int:eid>/virality_score")
 def api_virality_score(eid):
-    """LLM quality score on the episode's script (dialogue + motion prompts).
+    """LLM quality score on the episode's script or rendered video.
 
-    Returns: {hook_strength, retention_score, visual_quality, trend_match, brand_voice,
-              composite, verdict, suggestion}
+    Returns: hook_strength, retention_score, visual_quality, trend_match, brand_voice,
+              composite, verdict, suggestion, dimensions[], flaws[], strengths[]
     """
     ep = _get_episode_for_request(eid)
     if not ep:
         return {"error": "not found"}, 404
     try:
         return jsonify(_compute_virality_score(ep))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
-        return {"error": str(e)}, 500
+        logger.warning(
+            "virality.score.failed episode_id=%s error=%s",
+            eid, str(e)[:300],
+        )
+        return jsonify({"error": str(e)}), 500
 
 
 @app.post("/api/episodes/<int:eid>/virality_score/ensure")
@@ -15388,11 +15667,24 @@ def api_virality_score_ensure(eid):
     ep = _get_episode_for_request(eid)
     if not ep:
         return jsonify({"error": "not found"}), 404
-    score = (ep.get("config") or {}).get("virality_score")
-    if score:
-        return jsonify(score)
+
     try:
+        if _virality_qa_in_progress(eid, ep):
+            payload = _virality_score_api_payload(ep)
+            payload["status"] = "running"
+            return jsonify(payload)
+
+        score = _episode_config(ep).get("virality_score")
+        if isinstance(score, dict) and score:
+            if _virality_score_is_stale_placeholder(ep, score):
+                return jsonify(_compute_virality_score(ep))
+            return jsonify(score)
         return jsonify(_compute_virality_score(ep))
+    except ValueError as exc:
+        msg = str(exc)
+        if "no script or concept" in msg.lower():
+            return jsonify({"status": "pending", "error": msg}), 200
+        return jsonify({"status": "failed", "error": msg}), 400
     except Exception as exc:
         logger.warning(
             "virality.ensure.failed episode_id=%s error=%s",
@@ -15403,17 +15695,14 @@ def api_virality_score_ensure(eid):
 
 @app.get("/api/episodes/<int:eid>/virality_score")
 def api_virality_score_get(eid):
-    """Read previously computed virality score (no recompute).
-
-    Returns null JSON when not scored yet (200) so clients avoid noisy 404s.
-    """
+    """Read virality + Higgsfield scores and QA status (no recompute)."""
     ep = _get_episode_for_request(eid)
     if not ep:
         return {"error": "not found"}, 404
-    score = (ep.get("config") or {}).get("virality_score")
-    if not score:
+    payload = _virality_score_api_payload(ep)
+    if not payload.get("virality_score") and not payload.get("higgsfield_score"):
         return jsonify(None)
-    return jsonify(score)
+    return jsonify(payload)
 
 
 @app.post("/api/episodes/<int:eid>/feedback")
@@ -15428,8 +15717,9 @@ def api_episode_feedback_submit(eid):
         return {"error": "rating must be -1 or 1"}, 400
     comment = (body.get("comment") or "").strip()
     aspect = (body.get("aspect") or "overall").strip()[:64]
-    cfg = ep.get("config") or {}
-    vs = cfg.get("virality_score") or {}
+    vs = _episode_config(ep).get("virality_score") or {}
+    if not isinstance(vs, dict):
+        vs = {}
     virality_composite = vs.get("composite")
     client_id = ep.get("client_id") or getattr(g, "brand_client_id", None)
     try:
@@ -15495,6 +15785,13 @@ def api_variants_batch():
     if len(items) > 200:
         return {"error": "max 200 variants per batch"}, 400
 
+    batch_client_id = body.get("client_id")
+    if batch_client_id is not None:
+        try:
+            batch_client_id = int(batch_client_id)
+        except (TypeError, ValueError):
+            batch_client_id = None
+
     episode_ids: list[int] = []
     auto_render_eids: list[int] = []
 
@@ -15551,6 +15848,9 @@ def api_variants_batch():
             clone = db.get_clone(clone_id)
             if clone and clone.get("voice_id"):
                 cfg["clone_voice_id"] = clone["voice_id"]
+
+        if batch_client_id is not None:
+            cfg["client_id"] = batch_client_id
 
         eid = db.create_episode(title, cfg)
         episode_ids.append(eid)
@@ -15788,9 +16088,40 @@ def api_internal_cron_tick():
 
 # ---------- index ----------
 
+DIST_DIR = ROOT / "frontend" / "dist"
+
+
+def _dist_file(rel: str) -> Path | None:
+    """Resolve a path inside frontend/dist (no traversal), or None."""
+    try:
+        candidate = (DIST_DIR / rel).resolve()
+    except (OSError, ValueError):
+        return None
+    if DIST_DIR.resolve() in candidate.parents and candidate.is_file():
+        return candidate
+    return None
+
+
 @app.get("/")
 def index():
-    return render_template("index.html")
+    index_file = DIST_DIR / "index.html"
+    if not index_file.exists():
+        return ("Frontend build not found. Build it with: cd frontend && npm ci && npm run build", 503)
+    return send_file(index_file)
+
+
+@app.get("/<path:path>")
+def spa_fallback(path: str):
+    """Serve built assets, and index.html for every client-side route."""
+    if path.startswith(("api/", "broll-api/", "broll-storage/")):
+        return jsonify({"error": "Not found"}), 404
+    found = _dist_file(path)
+    if found:
+        return send_file(found)
+    index_file = DIST_DIR / "index.html"
+    if index_file.exists():
+        return send_file(index_file)
+    return jsonify({"error": "Frontend build not found"}), 503
 
 
 # ---------- system ----------
@@ -15816,16 +16147,18 @@ def api_env():
         tiktok_on = _tiktok_configured()
     except Exception:
         tiktok_on = False
+    configured = byok.summary()
     return jsonify({
-        "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
-        "gemini": bool(os.environ.get("GEMINI_API_KEY")),
-        "openai": bool(os.environ.get("OPENAI_API_KEY")),
-        "replicate": bool(os.environ.get("REPLICATE_API_TOKEN")),
-        "elevenlabs": bool(os.environ.get("ELEVENLABS_API_KEY")),
-        "fish_audio": bool(os.environ.get("FISH_AUDIO_API_KEY")),
-        "spotify": bool(
-            os.environ.get("SPOTIFY_CLIENT_ID") and os.environ.get("SPOTIFY_CLIENT_SECRET")
-        ),
+        "anthropic": configured.get("ANTHROPIC_API_KEY", False),
+        "gemini": configured.get("GEMINI_API_KEY", False),
+        "openai": configured.get("OPENAI_API_KEY", False),
+        "replicate": configured.get("REPLICATE_API_TOKEN", False),
+        "elevenlabs": configured.get("ELEVENLABS_API_KEY", False),
+        "fish_audio": configured.get("FISH_AUDIO_API_KEY", False),
+        "atlascloud": configured.get("ATLASCLOUD_API_KEY", False),
+        "poyo": configured.get("POYO_API_KEY", False),
+        "xai": configured.get("XAI_API_KEY", False),
+        "spotify": configured.get("spotify", False),
         "spotify_ready": spotify_ready,
         "music_ffmpeg": bool(shutil.which("ffmpeg")),
         "gemini_video_vibe": bool(os.environ.get("GEMINI_API_KEY")),

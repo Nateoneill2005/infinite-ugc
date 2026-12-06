@@ -14,6 +14,7 @@ import {
   MoveRight,
   ChevronDown,
 } from "lucide-react";
+import { BlurFade } from "@/components/ui/blur-fade";
 import {
   library as api,
   type LibraryFolder,
@@ -181,15 +182,16 @@ export default function LibraryPage() {
   // ── Generate view ────────────────────────────────────────────
   if (view === "generate") {
     return (
+      <BlurFade delay={0.05} inView>
       <div className="px-6 py-6 max-w-[900px] mx-auto space-y-6">
         <div>
           <button
             onClick={() => setView("folders")}
-            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-200 mb-3 transition"
+            className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-800 mb-3 transition"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to library
           </button>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Generate images
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -207,7 +209,7 @@ export default function LibraryPage() {
             <div className="space-y-2 mt-2">
               {genPrompts.map((p, idx) => (
                 <div key={idx} className="flex items-start gap-2">
-                  <span className="w-6 h-6 rounded-md bg-violet-500/10 text-violet-400 text-[11px] font-bold flex items-center justify-center shrink-0 mt-1">
+                  <span className="w-6 h-6 rounded-md bg-zinc-100 text-[#1e40af] text-[11px] font-bold flex items-center justify-center shrink-0 mt-1">
                     {idx + 1}
                   </span>
                   <textarea
@@ -218,7 +220,7 @@ export default function LibraryPage() {
                       setGenPrompts(next);
                     }}
                     rows={2}
-                    className="flex-1 bg-white/[0.03] ring-1 ring-white/[0.06] rounded-md px-3 py-2 text-[12px] text-zinc-200 placeholder-zinc-600 focus:outline-none focus:ring-violet-500/30 resize-none"
+                    className="flex-1 bg-zinc-50 ring-1 ring-zinc-200 rounded-md px-3 py-2 text-[12px] text-zinc-800 placeholder-zinc-600 focus:outline-none focus:ring-zinc-900/10 resize-none"
                     placeholder={`Image ${idx + 1} prompt...`}
                   />
                   {genPrompts.length > 1 && (
@@ -237,7 +239,7 @@ export default function LibraryPage() {
             {genPrompts.length < 10 && (
               <button
                 onClick={() => setGenPrompts([...genPrompts, ""])}
-                className="mt-2 w-full flex items-center justify-center gap-1.5 py-2 rounded-lg border border-dashed border-white/[0.1] text-[11px] text-zinc-400 hover:border-violet-500/40 hover:text-violet-300 transition"
+                className="mt-2 w-full flex items-center justify-center gap-1.5 py-2 rounded-lg border border-dashed border-zinc-300 text-[11px] text-zinc-400 hover:border-violet-500/40 hover:text-zinc-700 transition"
               >
                 <Plus className="h-3 w-3" /> Add slide
               </button>
@@ -312,6 +314,7 @@ export default function LibraryPage() {
           </div>
         </Card>
       </div>
+      </BlurFade>
     );
   }
 
@@ -326,11 +329,11 @@ export default function LibraryPage() {
                 setView("folders");
                 setImages(null);
               }}
-              className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-200 mb-2 transition"
+              className="inline-flex items-center gap-1.5 text-[12px] text-zinc-500 hover:text-zinc-800 mb-2 transition"
             >
               <ArrowLeft className="h-3.5 w-3.5" /> All folders
             </button>
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
               {activeFolder?.name ?? "All images"}
             </h1>
           </div>
@@ -371,7 +374,7 @@ export default function LibraryPage() {
             {images.map((img) => (
               <div
                 key={img.id}
-                className="group relative rounded-xl overflow-hidden ring-1 ring-white/[0.06] bg-ink-900/40"
+                className="group relative rounded-xl overflow-hidden ring-1 ring-zinc-200 bg-ink-900/40"
               >
                 <img
                   src={api.imageUrl(img.id)}
@@ -383,7 +386,7 @@ export default function LibraryPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
                   <div className="absolute bottom-0 left-0 right-0 p-2">
                     {img.prompt && (
-                      <div className="text-[10px] text-zinc-300 line-clamp-2 mb-1.5">
+                      <div className="text-[10px] text-zinc-700 line-clamp-2 mb-1.5">
                         {img.prompt}
                       </div>
                     )}
@@ -421,14 +424,14 @@ export default function LibraryPage() {
                         <>
                           <button
                             onClick={() => setMovingImgId(img.id)}
-                            className="p-1.5 rounded bg-white/10 text-zinc-300 hover:text-white transition"
+                            className="p-1.5 rounded bg-white/10 text-zinc-700 hover:text-white transition"
                             title="Move to folder"
                           >
                             <MoveRight className="h-3 w-3" />
                           </button>
                           <button
                             onClick={() => handleDeleteImage(img.id)}
-                            className="p-1.5 rounded bg-white/10 text-zinc-300 hover:text-rose-400 transition"
+                            className="p-1.5 rounded bg-white/10 text-zinc-700 hover:text-rose-400 transition"
                             title="Delete"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -440,7 +443,7 @@ export default function LibraryPage() {
                 </div>
                 {/* Source badge */}
                 {img.source !== "upload" && (
-                  <span className="absolute top-1.5 right-1.5 text-[8px] px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 ring-1 ring-violet-500/30">
+                  <span className="absolute top-1.5 right-1.5 text-[8px] px-1.5 py-0.5 rounded-full bg-zinc-100 text-zinc-700 ring-1 ring-zinc-300">
                     {img.source === "gpt_image_2" ? "GPT" : img.source}
                   </span>
                 )}
@@ -457,7 +460,7 @@ export default function LibraryPage() {
     <div className="px-6 py-6 max-w-[1100px] mx-auto space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
             Image Library
           </h1>
           <p className="text-[13px] text-zinc-500 mt-1">
@@ -531,12 +534,12 @@ export default function LibraryPage() {
           {/* All images tile */}
           <button
             onClick={openAllImages}
-            className="group rounded-xl ring-1 ring-white/[0.06] hover:ring-violet-500/30 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 text-left"
+            className="group rounded-xl ring-1 ring-zinc-200 hover:ring-zinc-300 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 text-left"
           >
-            <div className="p-2.5 rounded-lg bg-white/[0.04] w-fit mb-3">
-              <ImageIcon className="h-5 w-5 text-zinc-400 group-hover:text-violet-400 transition" />
+            <div className="p-2.5 rounded-lg bg-zinc-100 w-fit mb-3">
+              <ImageIcon className="h-5 w-5 text-zinc-400 group-hover:text-[#1e40af] transition" />
             </div>
-            <div className="text-[13px] font-semibold text-zinc-100">
+            <div className="text-[13px] font-semibold text-zinc-900">
               All images
             </div>
             <div className="text-[11px] text-zinc-500 mt-0.5">
@@ -549,12 +552,12 @@ export default function LibraryPage() {
             <div key={f.id} className="group relative">
               <button
                 onClick={() => openFolder(f)}
-                className="w-full rounded-xl ring-1 ring-white/[0.06] hover:ring-violet-500/30 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 text-left"
+                className="w-full rounded-xl ring-1 ring-zinc-200 hover:ring-zinc-300 bg-ink-900/40 hover:bg-ink-900/60 transition-all p-5 text-left"
               >
-                <div className="p-2.5 rounded-lg bg-violet-500/10 w-fit mb-3">
-                  <FolderOpen className="h-5 w-5 text-violet-400" />
+                <div className="p-2.5 rounded-lg bg-zinc-100 w-fit mb-3">
+                  <FolderOpen className="h-5 w-5 text-[#1e40af]" />
                 </div>
-                <div className="text-[13px] font-semibold text-zinc-100 truncate">
+                <div className="text-[13px] font-semibold text-zinc-900 truncate">
                   {f.name}
                 </div>
                 <div className="text-[11px] text-zinc-500 mt-0.5">

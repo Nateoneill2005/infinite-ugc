@@ -67,15 +67,15 @@ export function HookVariants({ concept, studio, onPick }: Props) {
   }
 
   return (
-    <div className="mt-3 p-3 rounded-xl bg-white/[0.02] ring-1 ring-inset ring-white/[0.04]">
+    <div className="mt-3 p-3 rounded-xl bg-zinc-50 ring-1 ring-inset ring-white/[0.04]">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
-          <Sparkles className="h-3 w-3 text-violet-400" />
+          <Sparkles className="h-3 w-3 text-[#1e40af]" />
           Hook A/B variants
         </div>
         <button
           onClick={generate}
-          className="text-[10.5px] text-zinc-500 hover:text-zinc-200 transition"
+          className="text-[10.5px] text-zinc-500 hover:text-zinc-800 transition"
           disabled={busy}
         >
           {busy ? "..." : "Regenerate"}
@@ -125,7 +125,7 @@ function HookRow({
 
   const toneClass: Record<string, string> = {
     emerald: "text-emerald-400 bg-emerald-500/[0.08]",
-    violet: "text-violet-400 bg-violet-500/[0.08]",
+    violet: "text-[#1e40af] bg-zinc-900/[0.08]",
     amber: "text-amber-400 bg-amber-500/[0.08]",
     rose: "text-rose-400 bg-rose-500/[0.08]",
   };
@@ -135,8 +135,8 @@ function HookRow({
       className={cn(
         "group flex items-start gap-3 p-2.5 rounded-lg transition",
         isTop
-          ? "bg-violet-500/[0.06] ring-1 ring-inset ring-violet-500/30"
-          : "bg-white/[0.02] hover:bg-white/[0.04]",
+          ? "bg-zinc-100 ring-1 ring-inset ring-zinc-300"
+          : "bg-zinc-50 hover:bg-zinc-100",
       )}
     >
       {/* Score chip */}
@@ -152,10 +152,10 @@ function HookRow({
       </div>
 
       {/* Hook text */}
-      <div className="flex-1 min-w-0 text-[12.5px] leading-snug text-zinc-200">
+      <div className="flex-1 min-w-0 text-[12.5px] leading-snug text-zinc-800">
         {variant.hook}
         {isTop && (
-          <span className="ml-2 text-[9.5px] uppercase tracking-wider text-violet-400 font-semibold">
+          <span className="ml-2 text-[9.5px] uppercase tracking-wider text-[#1e40af] font-semibold">
             top
           </span>
         )}
@@ -167,7 +167,7 @@ function HookRow({
           <button
             onClick={onPick}
             title="Use this hook"
-            className="px-2 h-6 rounded-md bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 text-[10.5px] font-medium transition"
+            className="px-2 h-6 rounded-md bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-[10.5px] font-medium transition"
           >
             Use
           </button>
@@ -175,7 +175,7 @@ function HookRow({
         <button
           onClick={onCopy}
           title="Copy"
-          className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition"
+          className="p-1 rounded-md text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition"
         >
           <Copy className="h-3 w-3" />
         </button>

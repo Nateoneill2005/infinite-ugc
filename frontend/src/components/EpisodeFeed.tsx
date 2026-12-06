@@ -58,7 +58,7 @@ export function EpisodeFeed({ eps, onClose }: Props) {
       {onClose && (
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 z-50 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.12] text-zinc-200 text-[12px] backdrop-blur-md transition"
+          className="absolute top-4 right-4 z-50 px-3 py-1.5 rounded-lg bg-zinc-200 hover:bg-white/[0.12] text-zinc-800 text-[12px] backdrop-blur-md transition"
         >
           ✕ Close feed
         </button>
@@ -67,13 +67,13 @@ export function EpisodeFeed({ eps, onClose }: Props) {
       {/* Mute toggle */}
       <button
         onClick={() => setMuted((m) => !m)}
-        className="absolute top-4 left-4 z-50 p-2 rounded-full bg-white/[0.08] hover:bg-white/[0.12] text-zinc-100 backdrop-blur-md transition"
+        className="absolute top-4 left-4 z-50 p-2 rounded-full bg-zinc-200 hover:bg-white/[0.12] text-zinc-900 backdrop-blur-md transition"
       >
         {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
       </button>
 
       {/* Item counter */}
-      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-white/[0.06] backdrop-blur-md text-[11px] text-zinc-300 tnum">
+      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-zinc-100 backdrop-blur-md text-[11px] text-zinc-700 tnum">
         {activeIdx + 1} / {playable.length}
       </div>
 
@@ -148,7 +148,7 @@ function FeedItem({
       className="relative h-full w-full snap-start snap-always flex items-center justify-center"
     >
       {/* Vertical 9:16 phone-frame video */}
-      <div className="relative h-[min(100vh,_900px)] aspect-[9/16] bg-zinc-950 rounded-xl overflow-hidden ring-1 ring-white/[0.06] shadow-2xl">
+      <div className="relative h-[min(100vh,_900px)] aspect-[9/16] bg-white rounded-xl overflow-hidden ring-1 ring-zinc-200 shadow-2xl">
         <video
           ref={videoRef}
           src={api.outputUrl(ep.id)}
@@ -178,7 +178,7 @@ function FeedItem({
               {ep.title}
             </div>
           </button>
-          <div className="flex items-center gap-2 mt-2 text-[11px] text-zinc-300">
+          <div className="flex items-center gap-2 mt-2 text-[11px] text-zinc-700">
             <span className="tnum">
               {new Date(ep.created_at * 1000).toLocaleDateString()}
             </span>

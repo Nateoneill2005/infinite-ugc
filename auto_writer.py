@@ -6,6 +6,8 @@ Two modes:
 """
 from __future__ import annotations
 
+import keys as _byok
+
 import json
 import os
 import random
@@ -13,7 +15,6 @@ from pathlib import Path
 
 import templates_lib
 
-ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY")
 
 
 SYSTEM_PROMPT = """You write 4-scene episode plots for a chaotic AI-generated trailer-park drama series.
@@ -57,7 +58,7 @@ Constraints:
 def _llm_write(cast: dict[int, dict], history: list[dict],
                next_num: int, target_seconds: int = 20) -> dict:
     from anthropic import Anthropic
-    client = Anthropic(api_key=ANTHROPIC_KEY)
+    client = Anthropic(api_key=_byok.get("ANTHROPIC_API_KEY"))
     cast_str = "\n".join(
         f"  Slot {s}: {c.get('name')} — {c.get('description','')}"
         for s, c in cast.items())
@@ -116,7 +117,7 @@ def write_next_episode(cast: dict[int, dict], history: list[dict],
     cast: {slot_int: {id, name, description, voice_id, reference_image_path}}
     history: [{title, template_id?}, ...]
     """
-    if ANTHROPIC_KEY:
+    if _byok.get("ANTHROPIC_API_KEY"):
         try:
             plot = _llm_write(cast, history, next_num, target_seconds=target_seconds)
         except Exception as e:

@@ -1,7 +1,7 @@
 # Ultra-Realism Prompts Collection for Seedance 2.0
 
 **Sourced from GitHub repos, creator communities, and prompt libraries**
-*Compiled April 2026 for localhost*
+*Compiled April 2026 for infiniteugc.io*
 
 ---
 

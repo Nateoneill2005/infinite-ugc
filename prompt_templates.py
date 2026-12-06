@@ -288,18 +288,18 @@ PROMPT FORMAT: "[Fruit character description with personality] in [dramatic sett
 
 def get_plan_system_prompt(avatar_style: str, duration_s: int, num_sections: int) -> str:
     """Build the full LLM system prompt for plan generation with injected templates."""
-    sec_duration = max(3, duration_s // num_sections)
+    sec_duration = max(3, min(15, duration_s // num_sections))
 
     base = (
         f"Create a {num_sections}-section video storyboard for this UGC concept. "
-        f"Style: {avatar_style}. Total duration: ~{duration_s}s ({sec_duration}s per section). "
+        f"Style: {avatar_style}. Total duration: ~{duration_s}s ({sec_duration}s per section, max 15s). "
         "Return JSON: {\"sections\": [{\"id\": \"...\", \"order\": N, \"label\": \"...\", "
         "\"script\": \"dialogue/narration text\", \"image_prompt\": \"image gen prompt for reference frame\", "
-        "\"motion_prompt\": \"video generation prompt with full scene description\", "
-        "\"duration_s\": N}]}. "
+        "\"motion_prompt\": \"full Seedance prose video prompt\", "
+        "\"duration_s\": N, \"segment_role\": \"establishing\"|\"continuation\"}]}. "
         "Section labels: hook, problem, solution, proof, cta (or similar). "
         "Image prompts should be detailed, 9:16 portrait, include realism keywords. "
-        "Motion prompts MUST follow the template rules below."
+        "Motion prompts MUST be one continuous prose block following Seedance UGC skill rules."
     )
 
     # Inject style-specific template
@@ -307,12 +307,15 @@ def get_plan_system_prompt(avatar_style: str, duration_s: int, num_sections: int
 
     # Model-specific notes
     model_notes = ""
-    if avatar_style in ("yapper", "product_demo"):
+    if avatar_style in ("yapper", "product_demo", "ugc_talking_head"):
         model_notes = (
-            "\n\nMODEL: Seedance 2.0. For dialogue, use [Dialogue: \"...\"] bracket format. "
-            "Keep prompts 30-100 words. Use specific sensory words for sounds. "
-            "5-second clips are highest quality — design sections at 5-8s each and stitch. "
-            "Audio reference format: @Audio1 for music sync."
+            "\n\nMODEL: Seedance 2.0 Fast. Max 15s per clip — stitch for longer videos. "
+            "Multi-clip: S1 camera lift + full prose; S2+ full continuation prompts with "
+            "@video_1 reference (NOT shortened except podcast lean). "
+            "Face cutout dual-ref is Replicate-only. "
+            "Use seedance_prompt_builder SKILL v3 (full integration): auto tripod_seated for "
+            "5+ segments/60s+, walking/tripod/b2b_desk builders, Rules 9/27/32/58/59/62/63/64, "
+            "four ambient sounds, S2+ continuity from S1 actuals, environmental life, anti-slick hair."
         )
     elif avatar_style in ("hood_cartoon", "fruit_drama", "ai_character_3d"):
         model_notes = (
@@ -327,7 +330,19 @@ def get_plan_system_prompt(avatar_style: str, duration_s: int, num_sections: int
             "Include environmental physics and lighting shifts."
         )
 
-    return f"{base}\n\n{injection}{model_notes}"
+    seedance_addon = ""
+    if avatar_style in ("yapper", "product_demo", "ugc_talking_head"):
+        try:
+            from seedance_prompt_builder import seedance_plan_system_addon
+            seedance_addon = seedance_plan_system_addon(
+                seedance_style_id=None,
+                num_sections=num_sections,
+                duration_s=duration_s,
+            )
+        except ImportError:
+            pass
+
+    return f"{base}\n\n{injection}{model_notes}{seedance_addon}"
 
 
 def get_ideas_system_prompt(niche: str, count: int) -> str:

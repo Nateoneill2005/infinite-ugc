@@ -15,6 +15,8 @@ Features:
 """
 from __future__ import annotations
 
+import keys as _byok
+
 import base64
 import json as _json
 import logging
@@ -42,11 +44,6 @@ import music as music_mod
 import subtitles as subs_mod
 import platforms as platforms_mod
 
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
-REPLICATE_API_TOKEN = os.environ.get("REPLICATE_API_TOKEN")
-ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY")
-FISH_AUDIO_API_KEY = os.environ.get("FISH_AUDIO_API_KEY")
-POYO_API_KEY = os.environ.get("POYO_API_KEY")
 
 KLING_MODEL = "kwaivgi/kling-v2.5-turbo-pro"
 KLING_V3_MODEL = "kwaivgi/kling-v3-video"
@@ -59,15 +56,21 @@ DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"  # Rachel
 REPLICATE_GPT_IMAGE2 = "openai/gpt-image-2"
 REPLICATE_FLUX_KONTEXT = "black-forest-labs/flux-kontext-pro"
 
-# Pricing (per unit)
-PRICE_GPT_IMAGE = 0.042        # per image
-PRICE_FLUX_KONTEXT = 0.040     # per image (~$0.04 on Replicate)
-PRICE_KLING_PER_SEC = 0.07     # per second of video (v2.5)
-PRICE_KLING_V3_PER_SEC = 0.10  # per second of video (v3.0, native audio)
-PRICE_KLING_LIP_SYNC = 0.10   # per lip-sync call (~$0.10 on Replicate)
-PRICE_SEEDANCE_FAST_PER_SEC = 0.032  # per second of output video
-PRICE_ELEVENLABS_PER_CHAR = 0.00015   # per character
-PRICE_FISH_AUDIO_PER_CHAR = 0.000015  # per character (10x cheaper)
+# Pricing (per unit) — source of truth: credits_pricing.py
+from credits_pricing import (
+    PRICE_ATLAS_SEEDANCE_FAST_PER_SEC,
+    PRICE_ATLAS_WAN_27_PER_SEC,
+    PRICE_ATLAS_WAN_SPICY_PER_SEC,
+    PRICE_ATLAS_WAN_TURBO_PER_SEC,
+    PRICE_ELEVENLABS_PER_CHAR,
+    PRICE_FISH_AUDIO_PER_CHAR,
+    PRICE_FLUX_KONTEXT,
+    PRICE_GPT_IMAGE,
+    PRICE_KLING_LIP_SYNC,
+    PRICE_KLING_PER_SEC,
+    PRICE_KLING_V3_PER_SEC,
+    PRICE_SEEDANCE_FAST_PER_SEC,
+)
 
 REPLICATE_BASE = "https://api.replicate.com/v1"
 OPENAI_BASE = "https://api.openai.com/v1"
@@ -76,7 +79,6 @@ FISH_AUDIO_BASE = "https://api.fish.audio"
 POYO_BASE = "https://api.poyo.ai"
 
 # Atlas Cloud (Wan unrestricted + cheaper Seedance)
-ATLASCLOUD_API_KEY = os.environ.get("ATLASCLOUD_API_KEY")
 ATLASCLOUD_BASE = "https://api.atlascloud.ai/api/v1"
 ATLAS_WAN_TURBO_SPICY = "atlascloud/wan-2.2-turbo-spicy/image-to-video"
 ATLAS_WAN_SPICY = "alibaba/wan-2.2-spicy/image-to-video"
@@ -86,11 +88,6 @@ ATLAS_SEEDANCE_FAST_REF2V = "bytedance/seedance-2.0-fast/reference-to-video"
 # Deprecated alias — canonical model is reference-to-video (not image-to-video).
 ATLAS_SEEDANCE_FAST_R2V = ATLAS_SEEDANCE_FAST_REF2V
 ATLAS_SEEDANCE_FAST_I2V = ATLAS_SEEDANCE_FAST_REF2V  # noqa: legacy import name
-PRICE_ATLAS_WAN_TURBO_PER_SEC = 0.02
-PRICE_ATLAS_WAN_SPICY_PER_SEC = 0.03
-PRICE_ATLAS_WAN_27_PER_SEC = 0.10
-PRICE_ATLAS_SEEDANCE_FAST_PER_SEC = 0.076
-
 # Audio timing constants for natural conversation pacing
 LINE_GAP_S = 0.35     # 350ms silence between dialogue lines within a scene
 SCENE_GAP_S = 0.60    # 600ms silence between scenes
@@ -158,9 +155,9 @@ def _run_ffmpeg(args: list[str], description: str = "") -> None:
 def gpt_image(prompt: str, out_path: Path,
               reference_image: Path | None = None,
               size: str = "1024x1536") -> Path:
-    if not OPENAI_API_KEY:
+    if not _byok.get("OPENAI_API_KEY"):
         raise RuntimeError("OPENAI_API_KEY not set")
-    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+    headers = {"Authorization": f"Bearer {_byok.get("OPENAI_API_KEY")}"}
     if reference_image and Path(reference_image).exists():
         ref = Path(reference_image)
         files = {"image[]": (ref.name, ref.read_bytes(), "image/png")}
@@ -192,10 +189,10 @@ def _replicate_run_model(model: str, inputs: dict, poll: int = 4,
     Newer Replicate-hosted models (like openai/gpt-image-2) use this route
     instead of the version-pinned /predictions endpoint.
     """
-    if not REPLICATE_API_TOKEN:
+    if not _byok.get("REPLICATE_API_TOKEN"):
         raise RuntimeError("REPLICATE_API_TOKEN not set")
     headers = {
-        "Authorization": f"Bearer {REPLICATE_API_TOKEN}",
+        "Authorization": f"Bearer {_byok.get("REPLICATE_API_TOKEN")}",
         "Content-Type": "application/json",
         "Prefer": "wait",          # ask Replicate to block up to 60s
     }
@@ -211,7 +208,7 @@ def _replicate_run_model(model: str, inputs: dict, poll: int = 4,
             raise TimeoutError(f"Replicate {model} >{timeout_seconds}s")
         time.sleep(poll)
         get_url = pred.get("urls", {}).get("get") or f"{REPLICATE_BASE}/predictions/{pred['id']}"
-        r = requests.get(get_url, headers={"Authorization": f"Bearer {REPLICATE_API_TOKEN}"}, timeout=30)
+        r = requests.get(get_url, headers={"Authorization": f"Bearer {_byok.get("REPLICATE_API_TOKEN")}"}, timeout=30)
         r.raise_for_status()
         pred = r.json()
     if pred.get("status") != "succeeded":
@@ -221,15 +218,223 @@ def _replicate_run_model(model: str, inputs: dict, poll: int = 4,
 
 def _effective_gpt_image_provider() -> str:
     """Prefer PoYo when configured; else Replicate; else OpenAI direct."""
-    if os.environ.get("POYO_API_KEY") or POYO_API_KEY:
+    if os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY"):
         return "poyo"
-    if REPLICATE_API_TOKEN:
+    if _byok.get("REPLICATE_API_TOKEN"):
         return "replicate"
-    if OPENAI_API_KEY:
+    if _byok.get("OPENAI_API_KEY"):
         return "openai"
     raise RuntimeError(
         "No image provider configured (set POYO_API_KEY, REPLICATE_API_TOKEN, or OPENAI_API_KEY)"
     )
+
+
+ATLAS_GPT_IMAGE_EDIT = "openai/gpt-image-2/edit"
+ATLAS_GPT_IMAGE_T2I = "openai/gpt-image-2/text-to-image"
+
+
+def _image_gen_failure_is_moderation(error_msg: str) -> bool:
+    """True when provider rejected content (PoYo/OpenAI moderation, safety, compliance)."""
+    return _seedance_failure_is_fallback_eligible(error_msg)
+
+
+def _atlas_image_url_from_response(data: dict[str, Any]) -> str:
+    """Parse completed Atlas generateImage prediction."""
+    outputs = data.get("outputs") or []
+    if not outputs:
+        out_obj = data.get("output", {})
+        if isinstance(out_obj, dict):
+            outputs = [
+                out_obj.get("image_url")
+                or out_obj.get("url")
+                or out_obj.get("download_url")
+                or "",
+            ]
+        elif isinstance(out_obj, str):
+            outputs = [out_obj]
+        elif isinstance(out_obj, list):
+            outputs = out_obj
+    if not outputs:
+        return ""
+    first = outputs[0]
+    if isinstance(first, dict):
+        return str(
+            first.get("url")
+            or first.get("image_url")
+            or first.get("download_url")
+            or "",
+        ).strip()
+    return str(first or "").strip()
+
+
+def _atlas_run_image(
+    model: str,
+    inputs: dict[str, Any],
+    *,
+    poll: int = 5,
+    timeout_seconds: int = 300,
+) -> dict:
+    """Submit Atlas Cloud generateImage and poll until done."""
+    if not _byok.get("ATLASCLOUD_API_KEY"):
+        raise RuntimeError("ATLASCLOUD_API_KEY not set")
+    headers = {
+        "Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}",
+        "Content-Type": "application/json",
+    }
+    body: dict[str, Any] = {"model": model, **inputs}
+    logger.info(
+        "atlas.image.request",
+        extra={"event": "atlas.image.request", "atlas_model": model},
+    )
+    r = requests.post(
+        f"{ATLASCLOUD_BASE}/model/generateImage",
+        headers=headers,
+        json=body,
+        timeout=120,
+    )
+    if not r.ok:
+        body_snip = (r.text or "")[:800]
+        logger.error(
+            "atlas.image.error",
+            extra={
+                "event": "atlas.image.error",
+                "atlas_model": model,
+                "http_status": r.status_code,
+                "response_body": body_snip,
+            },
+        )
+    r.raise_for_status()
+    resp = r.json()
+    data = resp.get("data", resp)
+    poll_url = data.get("urls", {}).get("get")
+    pred_id = data.get("id")
+    if not poll_url and not pred_id:
+        raise RuntimeError(f"Atlas Cloud image: no prediction ID in response: {resp}")
+    if not poll_url:
+        poll_url = f"{ATLASCLOUD_BASE}/model/prediction/{pred_id}"
+    deadline = time.time() + timeout_seconds
+    while True:
+        if time.time() > deadline:
+            raise TimeoutError(f"Atlas Cloud image {model} >{timeout_seconds}s")
+        time.sleep(poll)
+        pr = requests.get(
+            poll_url,
+            headers={"Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}"},
+            timeout=30,
+        )
+        if pr.status_code == 404:
+            continue
+        try:
+            result = pr.json()
+        except Exception:
+            if pr.status_code >= 500:
+                continue
+            pr.raise_for_status()
+            continue
+        pdata = result.get("data", result)
+        status = (pdata.get("status") or "").lower()
+        if status in ("completed", "succeeded"):
+            return pdata
+        if status in ("failed", "timeout"):
+            err_detail = pdata.get("error") or pdata.get("message") or pdata
+            raise RuntimeError(
+                f"Atlas Cloud image {model} {status}: {err_detail}"
+            )
+    return pdata
+
+
+def atlas_gpt_image(
+    prompt: str,
+    out_path: Path,
+    *,
+    reference_image: Path | None = None,
+    size: str = "1024x1536",
+    quality: str = "high",
+    timeout_seconds: int = 300,
+) -> Path:
+    """GPT Image 2 via Atlas Cloud (edit when reference present, else text-to-image)."""
+    if reference_image and Path(reference_image).exists():
+        model = ATLAS_GPT_IMAGE_EDIT
+        ref_url = _upload_to_atlas(Path(reference_image))
+        payload: dict[str, Any] = {
+            "prompt": prompt,
+            "images": [ref_url],
+            "quality": quality,
+            "size": size,
+        }
+    else:
+        model = ATLAS_GPT_IMAGE_T2I
+        payload = {
+            "prompt": prompt,
+            "quality": quality,
+            "size": size,
+        }
+    data = _atlas_run_image(model, payload, timeout_seconds=timeout_seconds)
+    img_url = _atlas_image_url_from_response(data)
+    if not img_url:
+        raise RuntimeError(f"Atlas GPT Image 2 finished but no image URL: {data}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    r = requests.get(img_url, timeout=120)
+    r.raise_for_status()
+    out_path.write_bytes(r.content)
+    return out_path
+
+
+def gpt_image_2_with_fallback(
+    prompt: str,
+    out_path: Path,
+    *,
+    reference_image: Path | None = None,
+    size: str = "1024x1536",
+    poyo_size: str = "9:16",
+    quality: str = "high",
+) -> tuple[Path, str]:
+    """PoYo → Atlas (on moderation) → Replicate/OpenAI. Returns path and provider label."""
+    errors: list[str] = []
+    poyo_failed_moderation = False
+    if os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY"):
+        try:
+            poyo_gpt_image(
+                prompt,
+                out_path,
+                reference_image=reference_image,
+                quality=quality,
+                size=poyo_size,
+            )
+            return out_path, "poyo"
+        except Exception as exc:
+            err = str(exc)
+            errors.append(f"poyo: {err}")
+            poyo_failed_moderation = _image_gen_failure_is_moderation(err)
+            if poyo_failed_moderation:
+                logger.info(
+                    "gpt_image.fallback_atlas",
+                    extra={"event": "gpt_image.fallback_atlas", "reason": err[:200]},
+                )
+    if _byok.get("ATLASCLOUD_API_KEY") and poyo_failed_moderation:
+        try:
+            atlas_gpt_image(
+                prompt,
+                out_path,
+                reference_image=reference_image,
+                size=size,
+                quality=quality,
+            )
+            return out_path, "atlas"
+        except Exception as exc:
+            errors.append(f"atlas: {exc}")
+    try:
+        gpt_image_2(
+            prompt,
+            out_path,
+            reference_image=reference_image,
+            size=size,
+            quality=quality,
+        )
+        return out_path, _effective_gpt_image_provider()
+    except Exception as exc:
+        errors.append(f"fallback: {exc}")
+        raise RuntimeError("; ".join(errors)) from exc
 
 
 def poyo_gpt_image(prompt: str, out_path: Path,
@@ -318,7 +523,7 @@ def replicate_gpt_image(prompt: str, out_path: Path,
                         quality: str = "high") -> Path:
     """Generate an image with GPT Image 2 via Replicate.
 
-    Works with your existing REPLICATE_API_TOKEN â€” no separate OpenAI key needed.
+    Works with your existing _byok.get("REPLICATE_API_TOKEN") â€” no separate OpenAI key needed.
     Supports reference images for character consistency (img2img mode).
     """
     inputs: dict = {
@@ -351,7 +556,7 @@ def flux_kontext_image(prompt: str, out_path: Path,
     """Generate an image with Flux Kontext Pro via Replicate.
 
     90-95% character fidelity when given a reference image.
-    Uses the same REPLICATE_API_TOKEN â€” $0.04/image.
+    Uses the same _byok.get("REPLICATE_API_TOKEN") â€” $0.04/image.
     """
     inputs: dict = {
         "prompt": prompt,
@@ -397,10 +602,10 @@ def _resolve_version(model: str, headers: dict) -> str:
 
 def replicate_run(model: str, inputs: dict[str, Any], poll: int = 5,
                   timeout_seconds: int = 600) -> dict:
-    if not REPLICATE_API_TOKEN:
+    if not _byok.get("REPLICATE_API_TOKEN"):
         raise RuntimeError("REPLICATE_API_TOKEN not set")
     headers = {
-        "Authorization": f"Token {REPLICATE_API_TOKEN}",
+        "Authorization": f"Token {_byok.get("REPLICATE_API_TOKEN")}",
         "Content-Type": "application/json",
     }
     version = _resolve_version(model, headers)
@@ -610,6 +815,9 @@ def _atlas_resolve_reference_url(
 def _atlas_sanitize_generate_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     """Normalize media URL fields before generateVideo (https only, no asset://)."""
     out = dict(inputs)
+    aspect = (out.get("aspect_ratio") or out.get("ratio") or "9:16").strip() or "9:16"
+    out["aspect_ratio"] = aspect
+    out["ratio"] = aspect
     list_keys = ("reference_images", "reference_videos", "reference_audios")
     for key in list_keys:
         vals = out.get(key)
@@ -680,7 +888,7 @@ def _seedance_failure_is_fallback_eligible(error_msg: str) -> bool:
 
 
 def _poyo_submit(model: str, input_payload: dict[str, Any]) -> str:
-    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    api_key = os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY")
     if not api_key:
         raise RuntimeError("POYO_API_KEY not set")
     r = requests.post(
@@ -702,7 +910,7 @@ def _poyo_submit(model: str, input_payload: dict[str, Any]) -> str:
 
 
 def _poyo_poll(task_id: str, poll: int = 5, timeout_seconds: int = 600) -> dict[str, Any]:
-    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    api_key = os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY")
     if not api_key:
         raise RuntimeError("POYO_API_KEY not set")
     deadline = time.time() + timeout_seconds
@@ -741,7 +949,7 @@ def _poyo_resolution(aspect: str) -> str:
 
 
 def _upload_to_poyo(path: Path) -> str:
-    api_key = os.environ.get("POYO_API_KEY") or POYO_API_KEY
+    api_key = os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY")
     if not api_key:
         raise RuntimeError("POYO_API_KEY not set")
     with open(path, "rb") as fh:
@@ -938,33 +1146,47 @@ def _compose_seedance_extra_refs_prompt(
     num_extra_refs: int,
     has_face_cutout: bool,
 ) -> str:
-    """Map avatar/product uploads to [ImageN] slots after scene (+ optional face)."""
+    """Map avatar/product uploads to [ImageN] slots after scene (+ optional face).
+
+    URL→Ad layout (scene still = avatar, one extra = product):
+      @image_1 = scene/avatar, @image_2 = product.
+    Dual face-cutout layout (scene + face cutout + product):
+      @image_1 = scene, @image_2 = face, @image_3 = product.
+    """
     if num_extra_refs <= 0:
         return base_prompt
     base = (base_prompt or "").strip()
-    start_idx = 3 if has_face_cutout else 2
     parts: list[str] = []
-    if num_extra_refs >= 1:
-        parts.append(
-            f"[Image{start_idx}] is the avatar/person identity reference — preserve "
-            f"exact face, hair, skin texture, and wardrobe from this image. "
-            f"@Image{start_idx} is the avatar identity reference."
-        )
-    if num_extra_refs >= 2:
-        idx = start_idx + 1
-        parts.append(
-            f"[Image{idx}] is the product reference — preserve exact packaging, label, "
-            f"colors, and product shape from this image. @Image{idx} is the product reference."
-        )
-    if num_extra_refs > 2:
-        for offset in range(2, num_extra_refs):
-            idx = start_idx + offset
+    if has_face_cutout:
+        product_idx = 3
+        if num_extra_refs >= 1:
+            parts.append(
+                f"[Image{product_idx}] is the product reference — preserve exact packaging, "
+                f"label, colors, and product shape from this image. "
+                f"@Image{product_idx} is the product reference."
+            )
+        for offset in range(1, num_extra_refs):
+            idx = product_idx + offset
+            parts.append(
+                f"[Image{idx}] is an additional visual reference — match it exactly. "
+                f"@Image{idx} is an additional reference."
+            )
+    else:
+        if num_extra_refs >= 1:
+            parts.append(
+                "[Image2] is the product reference — preserve exact packaging, label, "
+                "colors, and product shape from this image. @Image2 is the product reference."
+            )
+        for offset in range(1, num_extra_refs):
+            idx = 2 + offset
             parts.append(
                 f"[Image{idx}] is an additional visual reference — match it exactly. "
                 f"@Image{idx} is an additional reference."
             )
     prefix = " ".join(parts) + " "
-    if "avatar identity reference" in base.lower():
+    if "product reference" in base.lower() and "@image2" in base.lower().replace(" ", ""):
+        return base
+    if "avatar identity reference" in base.lower() and num_extra_refs == 0:
         return base
     return prefix + base
 
@@ -1067,11 +1289,13 @@ def _atlas_seedance_r2v(
     if video_ref:
         ref_videos.append(_atlas_resolve_reference_url(video_ref))
     # reference-to-video: reference_images only — do not send `image` (first/last frame).
+    atlas_aspect = (aspect or "9:16").strip() or "9:16"
     payload: dict[str, Any] = {
         "prompt": prompt,
         "reference_images": ref_images,
         "duration": _poyo_duration(duration),
-        "aspect_ratio": aspect,
+        "aspect_ratio": atlas_aspect,
+        "ratio": atlas_aspect,
         "resolution": (resolution or os.environ.get("ATLAS_VIDEO_RESOLUTION", "720p")).strip() or "720p",
     }
     if ref_videos:
@@ -1111,7 +1335,7 @@ def _seedance_primary_provider() -> str | None:
     """Atlas when API key is set; otherwise Replicate. Skipped when SEEDANCE_FORCE_FALLBACK=1."""
     if _env_flag("SEEDANCE_FORCE_FALLBACK", default=False):
         return None
-    if ATLASCLOUD_API_KEY:
+    if _byok.get("ATLASCLOUD_API_KEY"):
         return "atlas"
     return "replicate"
 
@@ -1139,9 +1363,9 @@ def seedance_generate_with_fallback(
         extra={
             "event": "seedance.route",
             "provider": primary or "fallback",
-            "atlas_configured": bool(ATLASCLOUD_API_KEY),
-            "poyo_configured": bool(os.environ.get("POYO_API_KEY") or POYO_API_KEY),
-            "replicate_configured": bool(REPLICATE_API_TOKEN),
+            "atlas_configured": bool(_byok.get("ATLASCLOUD_API_KEY")),
+            "poyo_configured": bool(os.environ.get("POYO_API_KEY") or _byok.get("POYO_API_KEY")),
+            "replicate_configured": bool(_byok.get("REPLICATE_API_TOKEN")),
             "dual_face_ref": bool(face_image_url),
         },
     )
@@ -1168,7 +1392,7 @@ def seedance_generate_with_fallback(
         "extra_ref_count": 0,
     }
 
-    use_atlas_uploads = bool(ATLASCLOUD_API_KEY)
+    use_atlas_uploads = bool(_byok.get("ATLASCLOUD_API_KEY"))
     extra_ref_urls = _upload_seedance_ref_paths(
         extra_reference_paths,
         use_atlas=use_atlas_uploads,
@@ -1187,7 +1411,7 @@ def seedance_generate_with_fallback(
                 if not vid_path.is_absolute():
                     vid_path = vid_path.resolve()
                 if vid_path.exists():
-                    if ATLASCLOUD_API_KEY:
+                    if _byok.get("ATLASCLOUD_API_KEY"):
                         video_ref_url = _upload_to_atlas(vid_path)
                     else:
                         video_ref_url = _upload_to_replicate(vid_path)
@@ -1261,7 +1485,7 @@ def seedance_generate_with_fallback(
         return details
 
     def _try_atlas(*, phase: str) -> dict[str, Any] | None:
-        if not ATLASCLOUD_API_KEY:
+        if not _byok.get("ATLASCLOUD_API_KEY"):
             return None
         _pipeline_log(
             log,
@@ -1593,7 +1817,7 @@ def seedance_primary_provider() -> str | None:
 
 def _upload_to_atlas(path: Path) -> str:
     """Upload a file to Atlas Cloud storage, return the download URL."""
-    if not ATLASCLOUD_API_KEY:
+    if not _byok.get("ATLASCLOUD_API_KEY"):
         raise RuntimeError("ATLASCLOUD_API_KEY not set")
     try:
         import storage as st
@@ -1617,7 +1841,7 @@ def _upload_to_atlas(path: Path) -> str:
     with open(path, "rb") as fh:
         resp = requests.post(
             f"{ATLASCLOUD_BASE}/model/uploadMedia",
-            headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+            headers={"Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}"},
             files={"file": (path.name, fh, mime)},
             timeout=120,
         )
@@ -1638,10 +1862,10 @@ def _atlas_run_model(model: str, inputs: dict,
 
     Returns the full prediction response dict.
     """
-    if not ATLASCLOUD_API_KEY:
+    if not _byok.get("ATLASCLOUD_API_KEY"):
         raise RuntimeError("ATLASCLOUD_API_KEY not set")
     headers = {
-        "Authorization": f"Bearer {ATLASCLOUD_API_KEY}",
+        "Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}",
         "Content-Type": "application/json",
     }
     sanitized = _atlas_sanitize_generate_inputs(inputs)
@@ -1708,7 +1932,7 @@ def _atlas_run_model(model: str, inputs: dict,
         time.sleep(poll)
         r = requests.get(
             poll_url,
-            headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+            headers={"Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}"},
             timeout=30,
         )
         if r.status_code == 404:
@@ -1737,11 +1961,11 @@ def _atlas_run_model(model: str, inputs: dict,
 def atlas_prediction_output_url(prediction_id: str) -> str | None:
     """Fetch outputs[0] for a completed Atlas prediction (episode recovery)."""
     pid = (prediction_id or "").strip()
-    if not pid or not ATLASCLOUD_API_KEY:
+    if not pid or not _byok.get("ATLASCLOUD_API_KEY"):
         return None
     r = requests.get(
         f"{ATLASCLOUD_BASE}/model/prediction/{pid}",
-        headers={"Authorization": f"Bearer {ATLASCLOUD_API_KEY}"},
+        headers={"Authorization": f"Bearer {_byok.get("ATLASCLOUD_API_KEY")}"},
         timeout=30,
     )
     if r.status_code == 404:
@@ -1786,11 +2010,11 @@ def atlas_wan_i2v(image_path: Path, prompt: str, out_path: Path,
 
 def _upload_to_replicate(path: Path) -> str:
     """Upload a file to Replicate's files API, return the GET URL."""
-    if not REPLICATE_API_TOKEN:
+    if not _byok.get("REPLICATE_API_TOKEN"):
         raise RuntimeError("REPLICATE_API_TOKEN not set")
     resp = requests.post(
         f"{REPLICATE_BASE}/files",
-        headers={"Authorization": f"Token {REPLICATE_API_TOKEN}"},
+        headers={"Authorization": f"Token {_byok.get("REPLICATE_API_TOKEN")}"},
         files={"content": (path.name, path.read_bytes())},
         timeout=120,
     )
@@ -1861,10 +2085,10 @@ def elevenlabs_tts(text: str, out_path: Path,
     style: 0.0 = flat monotone, 1.0 = maximum expressiveness.
     Default 0.45 gives natural dramatic delivery without over-acting.
     """
-    if not ELEVENLABS_API_KEY:
+    if not _byok.get("ELEVENLABS_API_KEY"):
         raise RuntimeError("ELEVENLABS_API_KEY not set")
     url = f"{ELEVENLABS_BASE}/text-to-speech/{voice_id}"
-    headers = {"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"}
+    headers = {"xi-api-key": _byok.get("ELEVENLABS_API_KEY"), "Content-Type": "application/json"}
     body = {
         "text": text, "model_id": ELEVENLABS_MODEL,
         "voice_settings": {"stability": stability,
@@ -1891,11 +2115,11 @@ def fish_audio_tts(text: str, out_path: Path,
     voice_id = Fish Audio model/reference ID.  If empty, uses their default
     English narrator voice.  $0.015 per 1K chars vs ElevenLabs $0.15.
     """
-    if not FISH_AUDIO_API_KEY:
+    if not _byok.get("FISH_AUDIO_API_KEY"):
         raise RuntimeError("FISH_AUDIO_API_KEY not set")
     url = f"{FISH_AUDIO_BASE}/v1/tts"
     headers = {
-        "Authorization": f"Bearer {FISH_AUDIO_API_KEY}",
+        "Authorization": f"Bearer {_byok.get("FISH_AUDIO_API_KEY")}",
         "Content-Type": "application/json",
     }
     body: dict = {
@@ -1922,7 +2146,7 @@ def tts_generate(text: str, out_path: Path,
                  provider: str = "elevenlabs",
                  style: float = 0.45) -> Path:
     """Route TTS to the configured provider."""
-    if provider == "fish_audio" and FISH_AUDIO_API_KEY:
+    if provider == "fish_audio" and _byok.get("FISH_AUDIO_API_KEY"):
         return fish_audio_tts(text, out_path, voice_id=voice_id)
     # Default: ElevenLabs
     return elevenlabs_tts(text, out_path, voice_id=voice_id, style=style)
@@ -3715,7 +3939,7 @@ def build_episode(config: dict, out_dir: Path,
     timeline_path = ep_dir / "dialogue_timeline.json"
     timeline_path.write_text(_json.dumps(dialogue_timeline, indent=2))
 
-    if tts_provider == "fish_audio" and FISH_AUDIO_API_KEY:
+    if tts_provider == "fish_audio" and _byok.get("FISH_AUDIO_API_KEY"):
         cost("fish_audio", "fish-s2", total_chars, "chars",
              total_chars * PRICE_FISH_AUDIO_PER_CHAR)
     else:

@@ -41,6 +41,23 @@ const STAGES = [
 type StageId = (typeof STAGES)[number]["id"];
 type Status = "pending" | "running" | "done" | "error" | "cancelled";
 
+const KNOWN_JOB_STATUSES = new Set([
+  "pending",
+  "running",
+  "done",
+  "error",
+  "cancelled",
+]);
+
+function normalizeJobStatus(status: string, log?: string): Status {
+  const s = status.toLowerCase();
+  if (KNOWN_JOB_STATUSES.has(s)) return s as Status;
+  if (s.startsWith("done")) return "done";
+  if (s.startsWith("err")) return "error";
+  if (log || status) return "running";
+  return "pending";
+}
+
 interface StageNodeData extends Record<string, unknown> {
   label: string;
   description: string;
@@ -63,8 +80,8 @@ function deriveStatuses(jobs: Job[]): Map<StageId, { status: Status; log?: strin
     if (!id) continue;
     // Latest job wins
     m.set(id, {
-      status: j.status as Status,
-      log: j.log,
+      status: normalizeJobStatus(j.status, j.log),
+      log: j.log || (!KNOWN_JOB_STATUSES.has(j.status.toLowerCase()) ? j.status : undefined),
       updated_at: j.updated_at,
     });
   }
@@ -90,8 +107,8 @@ function matchStage(stage: string): StageId | null {
 function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
   const { status, label, description, onRetry } = data;
   const styles: Record<Status, string> = {
-    pending: "bg-white/[0.02] ring-white/[0.06] text-zinc-500",
-    running: "bg-violet-500/[0.08] ring-violet-500/40 text-violet-200 shadow-glow-violet",
+    pending: "bg-zinc-50 ring-zinc-200 text-zinc-500",
+    running: "bg-zinc-900/[0.08] ring-zinc-400 text-zinc-800 shadow-glow-violet",
     done: "bg-emerald-500/[0.06] ring-emerald-500/30 text-emerald-200",
     error: "bg-rose-500/[0.08] ring-rose-500/40 text-rose-200",
     cancelled: "bg-amber-500/[0.06] ring-amber-500/30 text-amber-200",
@@ -120,7 +137,7 @@ function StageNode({ data }: NodeProps<Node<StageNodeData>>) {
               onRetry();
             }}
             title="Retry from this stage"
-            className="ml-auto p-1 rounded-md hover:bg-white/[0.08] transition"
+            className="ml-auto p-1 rounded-md hover:bg-zinc-100 transition"
           >
             <RefreshCw className="h-3 w-3" />
           </button>
@@ -144,7 +161,7 @@ function StatusIcon({ status }: { status: Status }) {
     case "done":
       return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
     case "running":
-      return <Loader2 className="h-3.5 w-3.5 text-violet-400 animate-spin shrink-0" />;
+      return <Loader2 className="h-3.5 w-3.5 text-[#1e40af] animate-spin shrink-0" />;
     case "error":
       return <XCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />;
     case "cancelled":
@@ -224,7 +241,7 @@ export function PipelineDAG({ jobs, onRetryFromStage, className }: Props) {
   );
 
   return (
-    <div className={cn("h-[260px] rounded-xl ring-1 ring-white/[0.06] bg-ink-900/30 overflow-hidden", className)}>
+    <div className={cn("h-[260px] rounded-xl ring-1 ring-zinc-200 bg-ink-900/30 overflow-hidden", className)}>
       <ReactFlowProvider>
         <ReactFlow
           nodes={nodes}

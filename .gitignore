@@ -1,22 +1,40 @@
 # secrets
 .env
 !.env.example
+.instagram-cookies.json
+data/.tiktok_cookies.json
+data/.tiktok_cookies.txt
+data/.youtube_cookies.json
+data/.youtube_cookies.txt
+data/.tiktok_test_proxies*.txt
+.db_password.tmp
+.database_url.tmp
 
 # data + outputs
 data/output/
 data/studio.db
-data/avatars/
+data/avatars/*
+!data/avatars/builtin/
+data/avatars/builtin/*
+!data/avatars/builtin/manifest.json
+!data/avatars/builtin/pinterest_curated.json
 data/reference/*.mp4
 *.mp4
 
 # mastertool (internal training data — never push)
 mastertool/
-ugcmaxxing_master.zip
+infiniteugc_master.zip
 *.zip
 
 # frontend build
 frontend/node_modules/
 frontend/dist/
+frontend/.env.development
+frontend/.env.local
+
+# broll Node server (deployed copy; npm install locally)
+broll_server/node_modules/
+broll_server/storage/
 
 # python
 __pycache__/
@@ -30,19 +48,18 @@ _tmp/
 _transcript*.txt
 server_log.txt
 
-# junk files (0-byte artifacts)
-0
-120
-2)
-ERROR
-None
-Path
-dict
-max_videos
-str
-{,
-{r.status_code}
-b.dataset.tab
-cb.value).filter(Boolean)
-d.line.trim()
-' '
+.vercel
+.venv-realesrgan-test/
+
+# local state and media
+data/
+docs/screenshots-local/
+# internal / non-shippable material
+ugcmaxxing master software/
+new skill/
+.freebuff/
+.freefluff/
+* working software/
+
+# local state and media (never committed)
+data/

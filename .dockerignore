@@ -1,0 +1,56 @@
+.git
+.gitignore
+.github
+.venv
+venv
+.venv-realesrgan-test
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.ruff_cache
+
+# never bake secrets or local state into the image
+.env
+.env.*
+!.env.example
+config
+data/*.db
+data/*.db-*
+data/output
+data/tmp
+data/work
+data/uploads
+data/reference
+data/scene_frames
+
+# frontend build happens in its own stage
+frontend/node_modules
+frontend/dist
+frontend/.env.development
+frontend/.env.local
+
+# sidecars and internal material
+broll_server
+mastertool
+.playwright-mcp
+.cursor
+.freebuff
+*.bak
+*.zip
+SKILL*.md
+
+# media and archives
+*.mp4
+*.mov
+*.zip
+# local media and state (never shipped)
+data
+music_library
+
+# local training material and reference downloads (never part of the image)
+ugcmaxxing master software
+*.mp4
+*.mov
+*.wav
+*.mp3

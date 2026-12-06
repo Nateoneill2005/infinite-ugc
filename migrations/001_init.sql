@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS costs (
     id SERIAL PRIMARY KEY,
     episode_id INTEGER,
+    user_id INTEGER DEFAULT 0,
     provider TEXT,
     item TEXT,
     units REAL,
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS costs (
     cost_usd REAL,
     created_at BIGINT
 );
+CREATE INDEX IF NOT EXISTS idx_costs_user ON costs(user_id);
 
 CREATE TABLE IF NOT EXISTS series (
     id SERIAL PRIMARY KEY,
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     studio TEXT NOT NULL,
     preset_id TEXT,
     config_json TEXT NOT NULL,
+    steps_json TEXT DEFAULT '[]',
     thumbnail_path TEXT,
     use_count INTEGER DEFAULT 0,
     user_id INTEGER DEFAULT 0,
@@ -416,3 +419,136 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     created_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_pid ON pipeline_runs(pipeline_id);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id SERIAL PRIMARY KEY,
+    workflow_id INTEGER NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+    episode_id INTEGER,
+    status TEXT DEFAULT 'pending',
+    input_json TEXT DEFAULT '{}',
+    output_json TEXT DEFAULT '{}',
+    error TEXT,
+    user_id INTEGER DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    finished_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_wid ON workflow_runs(workflow_id);
+
+CREATE TABLE IF NOT EXISTS operator_runs (
+    id SERIAL PRIMARY KEY,
+    prompt TEXT NOT NULL,
+    action_name TEXT,
+    status TEXT DEFAULT 'pending',
+    requires_approval INTEGER DEFAULT 0,
+    approved_at BIGINT,
+    plan_json TEXT DEFAULT '{}',
+    result_json TEXT DEFAULT '{}',
+    error TEXT,
+    user_id INTEGER DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_operator_runs_user ON operator_runs(user_id);
+
+CREATE TABLE IF NOT EXISTS operator_actions (
+    id SERIAL PRIMARY KEY,
+    operator_run_id INTEGER NOT NULL REFERENCES operator_runs(id) ON DELETE CASCADE,
+    action_name TEXT NOT NULL,
+    action_status TEXT DEFAULT 'pending',
+    requires_approval INTEGER DEFAULT 0,
+    approved INTEGER DEFAULT 0,
+    input_json TEXT DEFAULT '{}',
+    output_json TEXT DEFAULT '{}',
+    error TEXT,
+    user_id INTEGER DEFAULT 0,
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_operator_actions_run ON operator_actions(operator_run_id);
+
+CREATE TABLE IF NOT EXISTS job_queue (
+    id SERIAL PRIMARY KEY,
+    job_type TEXT NOT NULL,
+    payload_json TEXT DEFAULT '{}',
+    user_id INTEGER DEFAULT 0,
+    priority INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'pending',
+    attempts INTEGER DEFAULT 0,
+    error TEXT,
+    result_json TEXT DEFAULT '{}',
+    run_after BIGINT,
+    created_at BIGINT NOT NULL,
+    started_at BIGINT,
+    completed_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_jobq_status ON job_queue(status, run_after);
+CREATE INDEX IF NOT EXISTS idx_jobq_type ON job_queue(job_type);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    expires_at BIGINT NOT NULL,
+    used INTEGER DEFAULT 0,
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pw_reset_token ON password_resets(token);
+
+CREATE TABLE IF NOT EXISTS billing (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    stripe_customer_id TEXT,
+    stripe_subscription_id TEXT,
+    plan TEXT DEFAULT 'free',
+    status TEXT DEFAULT 'active',
+    current_period_start BIGINT,
+    current_period_end BIGINT,
+    usage_json TEXT DEFAULT '{}',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_billing_user ON billing(user_id);
+CREATE INDEX IF NOT EXISTS idx_billing_stripe ON billing(stripe_customer_id);
+
+CREATE TABLE IF NOT EXISTS policy_consents (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    accepted_tos INTEGER NOT NULL DEFAULT 0,
+    accepted_privacy INTEGER NOT NULL DEFAULT 0,
+    accepted_no_refund INTEGER NOT NULL DEFAULT 0,
+    tos_version TEXT NOT NULL,
+    privacy_version TEXT NOT NULL,
+    refund_version TEXT,
+    consented_at BIGINT NOT NULL,
+    request_meta_json TEXT DEFAULT '{}',
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_policy_consents_user ON policy_consents(user_id);
+CREATE INDEX IF NOT EXISTS idx_policy_consents_event ON policy_consents(event_type, created_at);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id INTEGER,
+    metadata_json TEXT DEFAULT '{}',
+    ip TEXT,
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    events TEXT NOT NULL DEFAULT '*',
+    secret TEXT NOT NULL,
+    active INTEGER DEFAULT 1,
+    last_triggered_at BIGINT,
+    last_status INTEGER,
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_webhooks_user ON webhooks(user_id);
