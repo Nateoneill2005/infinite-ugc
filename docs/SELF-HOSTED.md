@@ -168,20 +168,42 @@ TLS and authentication at a proxy and keep the app on loopback.
 `deploy/nginx.selfhosted.conf` is a working single-host example. It serves
 `/var/www/infinite-ugc/dist` (copy `frontend/dist` there) and proxies `/api/`,
 `/broll-api/` and `/broll-storage/` to `127.0.0.1:8080` with a 1200 second read
-timeout so long renders are not cut off. Bump `client_max_body_size` if you
-upload files larger than 50 MB (the b-roll location already allows 500 MB).
+timeout so long renders are not cut off. Set `server_name` to your domain and
+`root` to wherever you copied the build, then validate and reload:
 
-When the public URL differs from the loopback default, set both variables so
-links and origin checks use the external address:
-
-```yaml
-environment:
-  APP_URL: https://ugc.example.com
-  CORS_ORIGINS: https://ugc.example.com
+```bash
+nginx -t && nginx -s reload
 ```
 
-Change the port mapping to `- "127.0.0.1:8080:8080"` (the default) and let nginx
-listen on 80/443, rather than publishing 8080 on all interfaces.
+The example listens on port 80 only. It does not terminate TLS: there is no 443
+server and no certificate path in it. Either put a TLS terminator in front of it,
+or add a `listen 443 ssl;` server with your `ssl_certificate` and
+`ssl_certificate_key`, before you point an `https://` URL at it.
+
+When the public URL differs from the loopback default, set both variables on the
+`infinite-ugc` service in `docker-compose.yml` so links and origin checks use the
+external address:
+
+```yaml
+services:
+  infinite-ugc:
+    environment:
+      APP_URL: https://ugc.example.com
+      CORS_ORIGINS: https://ugc.example.com
+```
+
+Apply them with `docker compose up -d`, which recreates the container. Data and
+saved keys survive because they live in the volumes.
+
+Uploads are capped by the app, not only by nginx. `server.py` sets
+`MAX_CONTENT_LENGTH` to 50 MB for every request, so a larger body gets a 413 from
+the app even though the b-roll location in the nginx config allows 500 MB. To
+accept bigger files, raise `MAX_CONTENT_LENGTH` in `server.py`, rebuild, and keep
+`client_max_body_size` at or above the same number.
+
+Keep the shipped port mapping, `- "127.0.0.1:8080:8080"`. It publishes the app on
+loopback only, which is what lets nginx reach it without exposing the
+unauthenticated app on every interface.
 
 ## Running without Docker
 
