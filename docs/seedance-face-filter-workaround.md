@@ -100,7 +100,7 @@ The person in [Image1] must have the exact face from [Image2].
 …your motion/dialogue prompt…
 ```
 
-### In Drama Studio
+### In Infinite UGC
 
 - **UGC Studio → Build**: **Auto face cutout** (default ON) crops `[Image2]` from your normal scene reference — no Canva step.
 - Optional **manual** face PNG still overrides auto (`face_reference_media` on `quick_build` / `start_build`).

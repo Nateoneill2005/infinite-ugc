@@ -1,9 +1,9 @@
-# Drama Studio
+# Infinite UGC
 
 **A free, self-hostable studio for AI short-form video.** Bring your own provider
 keys, run it on your own machine, keep your data.
 
-Drama Studio (also shipped as Infinite UGC) is a Flask API with a React app on
+Infinite UGC is a Flask API with a React app on
 top: it writes scripts, builds characters and avatars, generates images and video
 through the providers you choose, adds voice and music, burns captions, scores
 the result for virality, and exports vertical video for TikTok, Reels and Shorts.

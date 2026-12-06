@@ -1,4 +1,4 @@
-# Drama Studio - AI Hood Cartoon Video Pipeline
+# Infinite UGC - AI Hood Cartoon Video Pipeline
 
 One-click pipeline that generates viral 35-45 second AI drama videos for TikTok/Reels/Shorts.
 Characters talk with native lip sync, no separate voiceover needed. ~$3.77 per episode.
@@ -91,7 +91,7 @@ Or use the Web UI at `http://127.0.0.1:5055`.
 ## Core Files
 
 ```
-drama_studio/
+infinite-ugc/
   server.py              # Flask API + Web UI (port 5055)
   pipeline.py            # Video generation pipeline (hybrid mode)
   script_generator.py    # LLM + template-based script generation

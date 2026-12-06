@@ -1,4 +1,4 @@
-# Self-hosted & local development (Infinite UGC / Drama Studio)
+# Self-hosted & local development (Infinite UGC)
 
 Run the same stack on **localhost** for development or **on-premises** for enterprise customers. Production SaaS uses **Vercel (frontend)** + **Railway (API)**; self-hosted uses one API process plus a static frontend (or Vite dev proxy).
 
@@ -17,7 +17,7 @@ The frontend always calls `/api/...` unless `VITE_API_URL` is set at **build tim
 ### 1. Environment
 
 ```powershell
-cd drama_studio
+cd infinite-ugc
 copy .env.template .env
 # Required minimum:
 #   DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, JWT_SECRET

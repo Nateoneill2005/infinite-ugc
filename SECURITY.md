@@ -20,7 +20,7 @@ want it.
 
 ## How this release handles secrets
 
-Drama Studio is bring-your-own-key. Provider keys belong to the operator and are
+Infinite UGC is bring-your-own-key. Provider keys belong to the operator and are
 stored server-side only:
 
 - Keys are written to a dotenv file on the server (`BYOK_ENV_PATH`, default

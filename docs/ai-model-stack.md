@@ -1,4 +1,4 @@
-# AI Model Stack — Drama Studio
+# AI Model Stack — Infinite UGC
 
 ## Current Models (all via Replicate unless noted)
 
