@@ -11,8 +11,8 @@ from typing import Any
 import requests
 
 try:
-    from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+    import keys as _byok
+    _byok.load_into_environment()
 except Exception:
     pass
 

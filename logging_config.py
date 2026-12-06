@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent / ".env")
+    import keys as _byok
+    _byok.load_into_environment()
 except Exception:
     pass
 

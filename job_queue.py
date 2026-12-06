@@ -22,8 +22,8 @@ from typing import Any, Callable
 
 # Load env
 try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent / ".env")
+    import keys as _byok
+    _byok.load_into_environment()
 except Exception:
     pass
 

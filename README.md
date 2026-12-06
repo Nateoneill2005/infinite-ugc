@@ -43,8 +43,11 @@ charged by a test.
 Keys are written to a dotenv file on the server and read at call time, so a
 saved key works on the next request without restarting. The file is
 `/app/config/.env` in the container (kept in the `drama-studio-config` volume),
-or `.env` in the repository root when you run the app directly; override with
-`BYOK_ENV_PATH`. The browser only ever sees a masked value.
+or `config/.env` when you run the app directly; override with `BYOK_ENV_PATH`.
+
+The app reads only that file. It never reads a repository `.env`, so a file you
+keep for your own local setup can never become the app's provider keys. Real
+environment variables set by you still take precedence.
 
 You can also edit that file directly and restart. The Settings form is
 convenient, not required.

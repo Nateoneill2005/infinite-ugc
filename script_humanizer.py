@@ -12,9 +12,9 @@ from copy import deepcopy
 from typing import Any
 
 try:
-    from dotenv import load_dotenv
+    import keys as _byok
 
-    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+    _byok.load_into_environment()
 except Exception:
     pass
 

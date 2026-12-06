@@ -14,10 +14,11 @@ import uuid as _uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-# Load .env before importing modules that read env vars at import time
+# Expose the BYOK key file (never a repository .env) before importing
+# modules that read os.environ at import time.
 try:
-    from dotenv import load_dotenv
-    load_dotenv(Path(__file__).parent / ".env")
+    import keys as _byok
+    _byok.load_into_environment()
 except Exception:
     pass
 

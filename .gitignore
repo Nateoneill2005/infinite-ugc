@@ -63,3 +63,6 @@ new skill/
 
 # local state and media (never committed)
 data/
+
+# local BYOK key store
+config/

@@ -147,8 +147,24 @@ _SECTION = "# ── Provider keys (BYOK) ────────────�
 
 
 def env_path() -> Path:
+    """The key store this instance owns.
+
+    Deliberately not the repository root ``.env``: that file is an operator's
+    personal configuration and must never double as the app's provider keys.
+    """
     override = (os.environ.get("BYOK_ENV_PATH") or "").strip()
-    return Path(override) if override else ROOT / ".env"
+    return Path(override) if override else ROOT / "config" / ".env"
+
+
+def load_into_environment() -> None:
+    """Expose the BYOK file to modules that read ``os.environ`` directly.
+
+    Only known provider keys from the BYOK file are loaded, and a real
+    environment variable always wins. No repository ``.env`` is ever read.
+    """
+    for name, value in _read_file().items():
+        if name in KEY_SPECS and value and not (os.environ.get(name) or "").strip():
+            os.environ[name] = value
 
 
 def get(name: str, default: str = "") -> str:
