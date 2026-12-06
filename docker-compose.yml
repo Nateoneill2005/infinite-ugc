@@ -1,4 +1,4 @@
-# Drama Studio — one service, local only.
+# Infinite UGC — one service, local only.
 #
 #   docker compose up -d --build
 #   open http://127.0.0.1:8080
@@ -11,11 +11,11 @@
 # host and uncomment the env_file block below (the volume path stays the same).
 
 services:
-  drama-studio:
+  infinite-ugc:
     build:
       context: .
       dockerfile: Dockerfile
-    image: drama-studio:selfhosted
+    image: infinite-ugc:selfhosted
     # env_file:
     #   - path: ./config/.env
     #     required: false
@@ -27,6 +27,8 @@ services:
       APP_URL: http://127.0.0.1:8080
       CORS_ORIGINS: http://127.0.0.1:8080
     volumes:
+      # Volume names are intentionally unchanged: renaming them would create new
+      # empty volumes and orphan existing databases, media and saved keys.
       - drama-studio-config:/app/config
       - drama-studio-data:/app/data
     restart: unless-stopped

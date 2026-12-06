@@ -481,7 +481,7 @@ export function CommandPalette() {
                 <kbd className="kbd">⌘K</kbd> close
               </span>
             </div>
-            <span className="text-zinc-700">Drama Studio</span>
+            <span className="text-zinc-700">Infinite UGC</span>
           </div>
         </Command>
       </div>
