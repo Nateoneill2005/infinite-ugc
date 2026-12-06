@@ -337,6 +337,20 @@ def _remember_serving_port():
     _serving_port()
 
 
+def _public_app_url() -> str:
+    """Public base URL: APP_URL when set, otherwise the origin of this request.
+
+    The old fallback was the Vite dev origin, which is wrong for every deployed
+    install. ``X-Forwarded-Proto`` is honoured because a TLS-terminating proxy in
+    front of the app is the normal case.
+    """
+    configured = (os.environ.get("APP_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    scheme = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+    return f"{scheme or request.scheme}://{request.host}"
+
+
 @app.get("/api/health")
 def api_health():
     import shutil
@@ -395,7 +409,7 @@ def api_health():
         "instagram_download": ig_status,
         "deployment": {
             "port": _serving_port(),
-            "app_url": os.environ.get("APP_URL", "http://localhost:5173"),
+            "app_url": _public_app_url(),
         },
     }
     code = 200 if db_status.get("ok") else 503
