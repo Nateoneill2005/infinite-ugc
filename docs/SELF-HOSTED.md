@@ -222,7 +222,7 @@ server is not part of the shipped app.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `5055` (`8080` in the image) | Port `python server.py` binds and the one internal callbacks use; gunicorn's bind comes from `--bind` |
+| `PORT` | `5055` (`8080` in the image) | Port `python server.py` and the internal callbacks use; gunicorn's bind comes from `--bind` |
 | `APP_URL` | unset | Absolute base URL used in generated links and emails |
 | `CORS_ORIGINS` | unset | Comma-separated allowed browser origins |
 | `BYOK_ENV_PATH` | `<repo>/.env` | Dotenv file holding saved provider keys |
