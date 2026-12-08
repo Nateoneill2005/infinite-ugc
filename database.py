@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from auth import current_user_id
+from paths import DB_PATH
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 _USE_PG = bool(DATABASE_URL)
@@ -27,9 +28,6 @@ if _IS_PROD and not _USE_PG:
     raise RuntimeError(
         "DATABASE_URL is required in production — SQLite fallback is disabled."
     )
-
-DB_PATH = Path(__file__).parent / "data" / "studio.db"
-
 
 def _pg_escape_bare_percent(sql: str) -> str:
     """psycopg2 treats ``%`` as formatting; double any ``%`` that is not ``%s``."""
@@ -332,7 +330,8 @@ def _pg_privilege_hint(exc: Exception) -> str:
         role = ""
     who = f'role "{role}"' if role else "the DATABASE_URL role"
     target = role or "app_role"
-    detail = " ".join(str(exc).split())
+    diag = getattr(exc, "diag", None)
+    detail = " ".join((getattr(diag, "message_primary", None) or str(exc)).split())
     return (
         f"{who} cannot create objects in this database ({detail}). The app owns its "
         "schema on first boot. Grant CREATE on the schema it uses, for example "
@@ -367,7 +366,7 @@ def _init_pg() -> None:
             c.commit()
         except psycopg2.errors.InsufficientPrivilege as exc:
             c.rollback()
-            raise RuntimeError(_pg_privilege_hint(exc)) from exc
+            raise RuntimeError(_pg_privilege_hint(exc)) from None
     finally:
         c.close()
 
