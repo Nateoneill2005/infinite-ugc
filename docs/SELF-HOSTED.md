@@ -73,17 +73,51 @@ Each path is overridable with `DATA_DIR`, `UPLOAD_DIR`, `OUTPUT_DIR`,
 `WORK_DIR` and `SCENE_FRAMES_DIR` if you want media on a faster or larger disk
 than the database.
 
+## PostgreSQL instead of SQLite
+
+Compose runs no database service. Point the app at a server you already operate;
+the two volumes stay in place for media and keys.
+
+```yaml
+services:
+  infinite-ugc:
+    environment:
+      DATABASE_URL: postgresql://user:password@db-host:5432/infinite_ugc
+```
+
+`psycopg2` is in the image. On first boot the app applies `migrations/*.sql` in
+sorted order and skips them once `public.users` exists, so let the app own the
+schema. TLS is negotiated with `sslmode=prefer` unless the DSN sets its own
+`sslmode`: a server with TLS is used over TLS, and a plain one still connects.
+
+The migrations were written for Supabase and enable row level security plus
+grants to its `authenticated` and `anon` roles. On a server without those roles
+the app skips exactly those policy and grant statements and applies the rest, so
+the schema still comes up; a single-tenant install has nothing to isolate.
+
+Verified against a plain `postgres:16-alpine` with no TLS: the app booted, health
+reported `"backend": "postgresql"` with `"ok": true`, the migrations created 68
+tables, and creating and listing an episode worked.
+
 ## Provider keys
 
-Two ways to get keys in, and they write to the same file:
+Two ways to get keys in. Only the first one writes to the volume:
 
 1. **Settings → API Keys** in the running app. A save writes the key to
-   `BYOK_ENV_PATH` (set to `/app/config/.env` by compose) with owner-only
-   permissions, and later requests pick it up without a restart. **Test** calls a
-   free provider endpoint and spends nothing.
-2. **Seed the file before first boot.** Copy `.env.example` to `config/.env` on
-   the host and uncomment the `env_file` block in `docker-compose.yml`. The file
-   lands on the same config volume, so the app sees it either way.
+   `BYOK_ENV_PATH` (set to `/app/config/.env` by compose, inside the config
+   volume) with owner-only permissions, and later requests pick it up without a
+   restart. **Test** calls a free provider endpoint and spends nothing.
+2. **Seed before first boot.** Copy `.env.example` to `./config/.env` on the
+   host, fill in the keys you want, and uncomment the `env_file` block in
+   `docker-compose.yml`. Compose passes those entries to the container as
+   environment variables; the file itself is not copied into the config volume.
+
+An environment variable wins over the file, and the Settings page names the
+source it used: `Configured (environment variable)` or
+`Configured (saved in Settings)`. A key seeded through `env_file` therefore keeps
+overriding a newer value saved in Settings until you remove its line from
+`./config/.env` and recreate the container. Pick one mechanism per key, or drop
+the `env_file` block once the app has its keys.
 
 `GET /api/keys` returns masked values only: the browser never receives a full key.
 The generation gate reads `keys.py` before a job starts and returns the missing
@@ -155,8 +189,8 @@ Schema handling is automatic and additive:
 - SQLite: on boot the app creates missing tables (`CREATE TABLE IF NOT EXISTS`)
   and adds missing columns through idempotent `ensure_*` helpers in
   `database.py`. An existing `studio.db` keeps working across upgrades.
-- PostgreSQL, if you set `DATABASE_URL`: `migrations/*.sql` run in sorted order,
-  but only when the schema is not already provisioned.
+- PostgreSQL: see [PostgreSQL instead of SQLite](#postgresql-instead-of-sqlite).
+  Migrations run in sorted order and only while the schema is absent.
 
 Take a backup before a version jump you care about. There is no downgrade path.
 
@@ -236,7 +270,7 @@ while the container holds it gunicorn retries the bind for a few seconds, loggin
 returns `503 Frontend build not found`.
 
 Bare metal keeps its own state inside the repository: the database and media under
-`<repo>/data`, saved keys in `<repo>/.env`. It does not read the two Docker
+`<repo>/data`, saved keys in `<repo>/config/.env`. It does not read the two Docker
 volumes, so a host that has only run the container boots with an empty database.
 To reuse that data, copy it out of the volumes and point `DATA_DIR` and
 `BYOK_ENV_PATH` at the copies.
@@ -257,12 +291,12 @@ server is not part of the shipped app.
 | `APP_URL` | unset | Absolute base URL used in generated links and emails |
 | `CORS_ORIGINS` | unset | Comma-separated allowed browser origins |
 | `MAX_UPLOAD_MB` | `50` | Largest request body the app accepts; keep nginx `client_max_body_size` at or above it |
-| `BYOK_ENV_PATH` | `<repo>/.env` | Dotenv file holding saved provider keys |
+| `BYOK_ENV_PATH` | `<repo>/config/.env` | Dotenv file holding saved provider keys (`/app/config/.env` in the container) |
 | `DATA_DIR` | `<repo>/data` | Root for the database and media subdirectories |
-| `INSTANCE_USER_NAME` | `Local Owner` | Display name of the single local user |
-| `INSTANCE_USER_EMAIL` | `owner@localhost` | Email of the single local user |
+| `INSTANCE_USER_NAME` | `Local Owner` | Display name used only when no user row exists yet |
+| `INSTANCE_USER_EMAIL` | `owner@localhost` | Email used only when no user row exists yet; a normal first boot already creates `Local Dev <dev@localhost.local>`, so these two are ignored then |
 | `SCHEDULER_ENABLED` | `1` | Set `0` to disable timed jobs |
-| `DATABASE_URL` | unset | PostgreSQL DSN instead of SQLite |
+| `DATABASE_URL` | unset | PostgreSQL DSN instead of SQLite; TLS defaults to `sslmode=prefer` |
 | `SENTRY_DSN` | unset | Optional error reporting, off unless you set it |
 
 Provider keys are listed in the [README](../README.md#all-supported-keys) and

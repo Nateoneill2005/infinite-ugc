@@ -8,7 +8,8 @@
 # named volume, so they survive restarts.
 #
 # If you prefer to seed keys before first boot, create ./config/.env on the
-# host and uncomment the env_file block below (the volume path stays the same).
+# host and uncomment the env_file block below. Those values arrive as process
+# environment variables, which take precedence over keys saved in Settings.
 
 services:
   infinite-ugc:

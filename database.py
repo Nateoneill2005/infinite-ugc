@@ -55,11 +55,17 @@ if _USE_PG:
     import psycopg2.extras
 
     def _pg_dsn() -> str:
-        """Ensure Supabase/Railway Postgres connections use SSL."""
+        """Negotiate TLS without requiring it, so a plain local server also works.
+
+        ``prefer`` uses SSL when the server offers it (Supabase, Railway, RDS)
+        and falls back to plaintext for servers with SSL disabled. Forcing
+        ``require`` made those fail at boot with "server does not support SSL".
+        An explicit ``sslmode`` in DATABASE_URL is left untouched.
+        """
         url = DATABASE_URL or ""
         if url and "sslmode=" not in url:
             sep = "&" if "?" in url else "?"
-            url = f"{url}{sep}sslmode=require"
+            url = f"{url}{sep}sslmode=prefer"
         return url
 
     class _DictRow(dict):
@@ -285,6 +291,36 @@ def _adapt_sqlite_migration_for_pg(sql: str) -> str:
     return sql
 
 
+_SUPABASE_ROLES = ("authenticated", "anon", "service_role")
+
+
+def _has_supabase_roles(cur) -> bool:
+    """True on Supabase, where the JWT roles the migrations grant to exist."""
+    cur.execute(
+        "SELECT count(*) FROM pg_roles WHERE rolname = ANY(%s)",
+        (list(_SUPABASE_ROLES),),
+    )
+    return cur.fetchone()[0] == len(_SUPABASE_ROLES)
+
+
+def _strip_supabase_grants(sql: str) -> str:
+    """Drop policy and grant statements aimed at Supabase's built-in roles.
+
+    Those roles, and the JWTs that make the policies meaningful, only exist on
+    Supabase. A plain Postgres server aborts the whole migration with
+    ``role "authenticated" does not exist``, so the app cannot boot at all.
+    RLS is still enabled afterwards; with no policies and an owner connection
+    it changes nothing for this single-tenant app.
+    """
+    sql = re.sub(r"CREATE\s+POLICY[\s\S]*?;\s*", "", sql, flags=re.IGNORECASE)
+    sql = re.sub(
+        r"(?im)^[ \t]*(?:GRANT|REVOKE)\b[^;\n]*\b(?:anon|authenticated|service_role)\b[^;\n]*;[ \t]*$",
+        "",
+        sql,
+    )
+    return sql
+
+
 def _init_pg() -> None:
     """Run PostgreSQL migrations from migrations/*.sql in sorted order.
 
@@ -300,8 +336,12 @@ def _init_pg() -> None:
         cur.execute("SELECT to_regclass('public.users')")
         if cur.fetchone()[0]:
             return
+        supabase = _has_supabase_roles(cur)
         for migration_path in files:
-            cur.execute(_adapt_sqlite_migration_for_pg(migration_path.read_text()))
+            sql = migration_path.read_text()
+            if not supabase:
+                sql = _strip_supabase_grants(sql)
+            cur.execute(_adapt_sqlite_migration_for_pg(sql))
         c.commit()
     finally:
         c.close()

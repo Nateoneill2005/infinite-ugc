@@ -1,7 +1,7 @@
 """BYOK key store — bring-your-own keys, editable at runtime.
 
-Keys are written to a dotenv file (``BYOK_ENV_PATH``, default ``<repo>/.env``)
-and to ``os.environ`` in the same call, so a saved key is visible to the next
+Keys are written to a dotenv file (``BYOK_ENV_PATH``, default
+``<repo>/config/.env``) and to ``os.environ`` in the same call, so a saved key is visible to the next
 provider request without restarting the server.
 
 Nothing here ever returns a full key value to a browser: :func:`status` masks
@@ -441,8 +441,13 @@ def _read_file() -> dict[str, str]:
 
 
 def _source(name: str, file_vals: dict[str, str]) -> str:
+    """Where the value in use came from, in the same precedence as :func:`get`.
+
+    An environment variable wins over the dotenv file, so reporting the file
+    first would label a seeded value as if it had been saved in Settings.
+    """
+    if (os.environ.get(name) or "").strip():
+        return "environment variable"
     if (file_vals.get(name) or "").strip():
         return "saved in Settings"
-    if (os.environ.get(name) or "").strip():
-        return "container environment"
     return ""
