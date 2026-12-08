@@ -321,10 +321,31 @@ def _strip_supabase_grants(sql: str) -> str:
     return sql
 
 
+def _pg_privilege_hint(exc: Exception) -> str:
+    """Explain the GRANT a read-only DATABASE_URL role needs, without the password."""
+    role = ""
+    try:
+        from urllib.parse import urlsplit
+
+        role = urlsplit(DATABASE_URL or "").username or ""
+    except ValueError:
+        role = ""
+    who = f'role "{role}"' if role else "the DATABASE_URL role"
+    target = role or "app_role"
+    detail = " ".join(str(exc).split())
+    return (
+        f"{who} cannot create objects in this database ({detail}). The app owns its "
+        "schema on first boot. Grant CREATE on the schema it uses, for example "
+        f'GRANT CREATE ON SCHEMA public TO "{target}"; then restart, or point '
+        "DATABASE_URL at a role that owns the schema."
+    )
+
+
 def _init_pg() -> None:
     """Run PostgreSQL migrations from migrations/*.sql in sorted order.
 
     Skips when schema is already provisioned (e.g. via `supabase db push`).
+    Everything commits in one transaction, so a failure leaves no half schema.
     """
     migrations_dir = Path(__file__).parent / "migrations"
     files = sorted(migrations_dir.glob("*.sql"))
@@ -337,12 +358,16 @@ def _init_pg() -> None:
         if cur.fetchone()[0]:
             return
         supabase = _has_supabase_roles(cur)
-        for migration_path in files:
-            sql = migration_path.read_text()
-            if not supabase:
-                sql = _strip_supabase_grants(sql)
-            cur.execute(_adapt_sqlite_migration_for_pg(sql))
-        c.commit()
+        try:
+            for migration_path in files:
+                sql = migration_path.read_text()
+                if not supabase:
+                    sql = _strip_supabase_grants(sql)
+                cur.execute(_adapt_sqlite_migration_for_pg(sql))
+            c.commit()
+        except psycopg2.errors.InsufficientPrivilege as exc:
+            c.rollback()
+            raise RuntimeError(_pg_privilege_hint(exc)) from exc
     finally:
         c.close()
 

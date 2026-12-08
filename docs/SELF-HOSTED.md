@@ -95,9 +95,26 @@ grants to its `authenticated` and `anon` roles. On a server without those roles
 the app skips exactly those policy and grant statements and applies the rest, so
 the schema still comes up; a single-tenant install has nothing to isolate.
 
+The role in `DATABASE_URL` has to be allowed to create objects in the schema it
+uses: `CONNECT` on the database and, for the default setup, `USAGE` plus `CREATE`
+on `public`. Migrations run as that role, so it also becomes the owner of every
+table. A role without `CREATE` makes the first boot exit with a permission error
+and create nothing, because all migrations commit in a single transaction. Grant
+it and restart:
+
+```sql
+GRANT CREATE ON SCHEMA public TO infinite_ugc;
+```
+
+Later boots skip migrations once `public.users` exists, so restarts do not touch
+existing rows.
+
 Verified against a plain `postgres:16-alpine` with no TLS: the app booted, health
 reported `"backend": "postgresql"` with `"ok": true`, the migrations created 68
-tables, and creating and listing an episode worked.
+tables, and creating and listing an episode worked. A non-superuser role with
+`CREATE` produced the same 68 tables, owned by that role. A second boot against
+that schema kept 68 tables, the episode created between boots, and one instance
+user row, with no migration output.
 
 ## Provider keys
 
