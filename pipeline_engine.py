@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import database as db
+from paths import DATA_DIR
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_DIR = Path(__file__).parent / "data" / "pipeline_outputs"
+OUTPUT_DIR = DATA_DIR / "pipeline_outputs"
 
 # ── Run cancellation registry ─────────────────────────────────
 

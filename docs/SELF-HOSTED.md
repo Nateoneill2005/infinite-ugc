@@ -69,9 +69,23 @@ Inside `/app/data` the app writes:
 - `work/`: intermediate files from generation and editing.
 - `scene_frames/`: frames extracted from source video.
 
-Each path is overridable with `DATA_DIR`, `UPLOAD_DIR`, `OUTPUT_DIR`,
-`WORK_DIR` and `SCENE_FRAMES_DIR` if you want media on a faster or larger disk
-than the database.
+`DATA_DIR` moves `studio.db` with the media: the SQLite file, the four folders
+above and the avatar folder all live under it. Point it at a path inside a
+mounted volume or bind mount, or at a larger disk:
+
+```bash
+docker run -d --name infinite-ugc \
+  -p 127.0.0.1:8080:8080 \
+  -e DATA_DIR=/srv/infinite-ugc/data \
+  -v /srv/infinite-ugc:/srv/infinite-ugc \
+  infinite-ugc:selfhosted
+```
+
+`UPLOAD_DIR`, `OUTPUT_DIR`, `WORK_DIR` and `SCENE_FRAMES_DIR` override the
+individual media paths, which is how you keep media on a different disk from the
+database. Relative values resolve against the app directory (`/app` in the
+image), so prefer absolute paths. All five are read once at boot; restart the
+container after changing them.
 
 ## PostgreSQL instead of SQLite
 
@@ -325,19 +339,29 @@ described with their capabilities in `.env.example`.
 missing. Build the frontend, or use the Docker image, which builds it during the
 image build.
 
-**Container is `unhealthy` but the port answers.** Read the health output, not
-just the status code: `/api/health` reports the database backend and its
-connection result. A failed healthcheck with a working UI usually means the data
-volume is not writable, which happens after a UID change on a bind mount. The
-image runs as uid 1000.
+**The container restarts and the logs show `PermissionError` under `/app/data`.**
+The app creates `uploads/`, `output/`, `work/`, `scene_frames/` and its SQLite
+file while it imports, so an unwritable data directory stops it before it can
+listen: gunicorn's worker exits with code 3 and `/api/health` never answers. This
+is the usual result of bind-mounting a host directory that uid 1000 cannot
+write. Make the host path writable by the container user and restart:
 
-**`docker compose up` warns about an orphan container.** That is the container from
-the old `drama-studio` service name. `docker compose up -d --remove-orphans` clears
-it.
+```bash
+sudo chown -R 1000:1000 ./data
+```
 
-**Port 8080 is already taken.** Change the left side of the mapping in
+A read-only mount, or one owned by another uid, fails the same way.
+
+**`docker compose up` warns about an orphan container.** The line is `Found orphan
+containers ([drama_studio-drama-studio-1]) for this project.` That is the
+container from the old `drama-studio` service name. `docker compose up -d
+--remove-orphans` stops and removes it; the volumes are untouched.
+
+**Port 8080 is already taken.** Compose reports `Bind for 127.0.0.1:8080 failed:
+port is already allocated`. Change the left side of the mapping in
 `docker-compose.yml`, for example `127.0.0.1:8090:8080`, and open that port. Keep
-`APP_URL` in step with it.
+`APP_URL` in step with it: `/api/health` reports the value it is using under
+`deployment.app_url`.
 
 **A long render dies at a round number of seconds.** A proxy in front of the app
 is timing out. `proxy_read_timeout 1200s` is already set in the example nginx

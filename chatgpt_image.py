@@ -22,7 +22,9 @@ from typing import Iterable
 
 import requests
 
-PROFILE_DIR = Path(__file__).parent / "data" / "chatgpt_profile"
+from paths import DATA_DIR
+
+PROFILE_DIR = DATA_DIR / "chatgpt_profile"
 PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 
 CHATGPT_URL = "https://chatgpt.com/"

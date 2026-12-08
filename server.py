@@ -22,6 +22,8 @@ try:
 except Exception:
     pass
 
+import paths as _paths
+
 from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, send_file, g
 import secrets
 
@@ -57,21 +59,11 @@ init_sentry()
 logger = setup_logging()
 
 ROOT = Path(__file__).parent
-DATA_DIR = Path(os.environ.get("DATA_DIR") or (ROOT / "data"))
-if not DATA_DIR.is_absolute():
-    DATA_DIR = (ROOT / DATA_DIR).resolve()
-
-def _env_path(key: str, default: Path) -> Path:
-    raw = (os.environ.get(key) or "").strip()
-    if not raw:
-        return default
-    p = Path(raw)
-    return p if p.is_absolute() else (ROOT / p).resolve()
-
-UPLOAD_DIR = _env_path("UPLOAD_DIR", DATA_DIR / "uploads")
-OUTPUT_DIR = _env_path("OUTPUT_DIR", DATA_DIR / "output")
-WORK_DIR = _env_path("WORK_DIR", DATA_DIR / "work")
-SCENE_FRAMES_DIR = _env_path("SCENE_FRAMES_DIR", DATA_DIR / "scene_frames")
+DATA_DIR = _paths.DATA_DIR
+UPLOAD_DIR = _paths.UPLOAD_DIR
+OUTPUT_DIR = _paths.OUTPUT_DIR
+WORK_DIR = _paths.WORK_DIR
+SCENE_FRAMES_DIR = _paths.SCENE_FRAMES_DIR
 OPERATOR_ATTACH_DIR = UPLOAD_DIR / "operator"
 for d in (UPLOAD_DIR, OUTPUT_DIR, WORK_DIR, SCENE_FRAMES_DIR, OPERATOR_ATTACH_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -257,7 +249,7 @@ def api_broll_text_overlay_run():
     if style not in {"bold", "snapchat"}:
         style = "snapchat"
 
-    work_root = Path(__file__).parent / "data" / "output" / "broll_text_overlay"
+    work_root = OUTPUT_DIR / "broll_text_overlay"
     work_root.mkdir(parents=True, exist_ok=True)
     upload_dir = work_root / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -2531,7 +2523,7 @@ def api_pipeline_run_media(rid, subpath):
     """Serve generated images/videos from a pipeline run output folder."""
     from flask import send_file
 
-    run_dir = (Path(__file__).parent / "data" / "pipeline_outputs" / f"run_{rid}").resolve()
+    run_dir = (_paths.PIPELINE_OUTPUT_DIR / f"run_{rid}").resolve()
     target = (run_dir / subpath).resolve()
     if not str(target).startswith(str(run_dir)):
         return {"error": "forbidden"}, 403
@@ -10453,7 +10445,7 @@ def api_creative_score():
 
 # ---------- Avatar Generation (GPT-Image-2) ----------
 
-AVATARS_DIR = ROOT / "data" / "avatars"
+AVATARS_DIR = _paths.AVATARS_DIR
 AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 AVATAR_UPLOAD_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 AVATAR_UPLOAD_MAX_BYTES = 12 * 1024 * 1024  # 12 MB per photo
@@ -13021,7 +13013,7 @@ def _process_export_job(job_id: int, user_id: int) -> None:
         if not video_in.is_file():
             raise ValueError("source video missing on disk")
         plat = _map_export_platform(job.get("platform"))
-        out_dir = Path(__file__).parent / "data" / "output" / "exports" / str(job_id)
+        out_dir = OUTPUT_DIR / "exports" / str(job_id)
         from platforms import export_platform
 
         out = export_platform(video_in, plat, out_dir)
@@ -13114,7 +13106,7 @@ def api_export_job_file(eid):
     if not rel:
         return {"error": "no output"}, 404
     p = (Path(__file__).parent / rel).resolve()
-    root = (Path(__file__).parent / "data" / "output" / "exports").resolve()
+    root = (OUTPUT_DIR / "exports").resolve()
     if not str(p).startswith(str(root)) or not p.is_file():
         return {"error": "file missing"}, 404
     return send_file(p, mimetype="video/mp4", as_attachment=True, download_name=p.name)
